@@ -59,7 +59,9 @@ jobs:
             foreach ($want in @(@('us', '0409'), @('uk', '0809'), @('us', '0409'), @('uk', '0809'))) {
               $p = Start-Process "$dir\FlashKeyboard.exe" "/layout $($want[0])" -Wait -PassThru -RedirectStandardOutput out.txt
               $tips = @((Get-WinUserLanguageList).InputMethodTips); $now = (Get-WinDefaultInputMethodOverride).InputMethodTip
-              "note: exit $($p.ExitCode) $(Get-Content out.txt), layouts: $tips, in use: $now"
+              if (-not $now) { $now = $tips[0] } # No override: Windows uses the first one.
+              $pre = (Get-ItemProperty 'HKCU:\Keyboard Layout\Preload').'1'
+              "note: exit $($p.ExitCode) $(Get-Content out.txt), layouts: $tips, in use: $now, preload: $pre"
               Check "$language set to $($want[0])" ($p.ExitCode -eq 0 -and $now -like "*:0000$($want[1])")
             }
             Check 'layouts already there are kept' (-not ($before | Where-Object { $_ -notin $tips }))
