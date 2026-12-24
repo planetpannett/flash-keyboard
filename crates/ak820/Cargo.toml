@@ -1,0 +1,16 @@
+[package]
+name = "ak820"
+version = "0.5.1"
+edition = "2021"
+description = "AK820 Pro keyboard protocol, from github.com/deddroid/ak820-rs, with small changes for Flash Keyboard"
+license = "MIT"
+publish = false
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+dirs = "5"
+hidapi = "2.6"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp"] }
+serde = { version = "1", features = ["derive"] }
+thiserror = "1"
+toml = "0.8"

@@ -1,0 +1,654 @@
+//! The part shared by the window and the tray: the settings, and a background thread that talks
+//! to the keyboard so the window never freezes.
+
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use ak820::macros::TextLayout;
+use ak820::profile::{KeyColors, System};
+use ak820::{actions, Connection, Error, Keyboard, Rgb};
+
+use crate::picture;
+use crate::store::*;
+
+pub type Repaint = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Conn {
+    Searching,
+    Cable,
+    Dongle,
+    Bluetooth,
+    None,
+    Error(String),
+}
+
+impl Conn {
+    pub fn text(&self) -> String {
+        match self {
+            Conn::Searching => "Looking for the keyboard…".into(),
+            Conn::Cable => "Connected by USB cable".into(),
+            Conn::Dongle => "Connected by 2.4G dongle".into(),
+            Conn::Bluetooth => "On Bluetooth. Use the dongle or cable to change settings.".into(),
+            Conn::None => "Keyboard not found".into(),
+            Conn::Error(e) => e.clone(),
+        }
+    }
+    pub fn ready(&self) -> bool {
+        matches!(self, Conn::Cable | Conn::Dongle)
+    }
+}
+
+/// What's happening right now.
+#[derive(Clone)]
+pub struct Live {
+    pub conn: Conn,
+    pub ajazz: bool,
+    /// Name and progress (0..1) of a picture being sent.
+    pub sending: Option<(String, f32)>,
+    pub busy: bool,
+    pub message: String,
+    pub error: bool,
+}
+
+enum Job {
+    Lights(Lights),
+    Keys(KeySet),
+    System(System),
+    Picture(Picture),
+    Clock,
+    /// Ask the screen to show a page: 1 is the clock, 2 to 4 should be the picture slots.
+    Page(u8),
+    Profile(Box<Profile>, bool),
+    Pending(Box<Pending>),
+    Undo,
+}
+
+struct Inner {
+    store: Store,
+    cfg: Mutex<Config>,
+    live: Mutex<Live>,
+    tx: Mutex<Sender<Job>>,
+    repaint: Repaint,
+    demo: Option<Conn>,
+}
+
+#[derive(Clone)]
+pub struct Core(Arc<Inner>);
+
+impl Core {
+    /// `demo` pretends a keyboard is connected and sends nothing.
+    pub fn start(store: Store, demo: Option<Conn>, repaint: Repaint) -> Core {
+        let cfg = store.load();
+        store.tidy_pictures(&cfg);
+        let (tx, rx) = channel();
+        let core = Core(Arc::new(Inner {
+            store,
+            cfg: Mutex::new(cfg),
+            live: Mutex::new(Live {
+                conn: demo.clone().unwrap_or(Conn::Searching),
+                ajazz: false,
+                sending: None,
+                busy: false,
+                message: String::new(),
+                error: false,
+            }),
+            tx: Mutex::new(tx),
+            repaint,
+            demo,
+        }));
+        let c = core.clone();
+        std::thread::spawn(move || Worker { core: c, last_lights: None, clock_done: false }.run(rx));
+        core
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.0.store
+    }
+    pub fn demo(&self) -> bool {
+        self.0.demo.is_some()
+    }
+    pub fn cfg(&self) -> MutexGuard<'_, Config> {
+        self.0.cfg.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub fn live(&self) -> Live {
+        self.live_mut().clone()
+    }
+    fn live_mut(&self) -> MutexGuard<'_, Live> {
+        self.0.live.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Change the settings and save them.
+    pub fn edit<R>(&self, f: impl FnOnce(&mut Config) -> R) -> R {
+        let mut c = self.cfg();
+        let r = f(&mut c);
+        let saved = self.0.store.save(&c);
+        drop(c);
+        if let Err(e) = saved {
+            self.say(format!("Couldn't save your settings: {e}"), true);
+        }
+        r
+    }
+
+    pub fn say(&self, text: impl Into<String>, error: bool) {
+        {
+            let mut l = self.live_mut();
+            l.message = text.into();
+            l.error = error;
+        }
+        (self.0.repaint)();
+    }
+
+    fn job(&self, j: Job) {
+        let _ = self.0.tx.lock().unwrap_or_else(|e| e.into_inner()).send(j);
+    }
+
+    // ---- things the window and the tray can ask for ----
+
+    pub fn send_lighting(&self) {
+        let l = self.cfg().lighting;
+        self.job(Job::Lights(Lights::Effect(l)));
+    }
+    pub fn send_colours(&self) {
+        let c = self.cfg();
+        let (brightness, colours) = (c.lighting.brightness.max(1), c.colours.clone());
+        drop(c);
+        self.job(Job::Lights(Lights::Keys { brightness, colours }));
+    }
+    pub fn send_keys(&self) {
+        let k = self.cfg().keys.clone();
+        self.job(Job::Keys(k));
+    }
+    pub fn send_system(&self) {
+        let s = self.cfg().system;
+        self.job(Job::System(s));
+    }
+    pub fn send_picture(&self) {
+        if let Some(p) = self.cfg().picture.clone() {
+            self.job(Job::Picture(p));
+        }
+    }
+    pub fn send_clock(&self) {
+        self.job(Job::Clock);
+    }
+    /// Ask the screen to go back to the picture. Works on the related AK980; being tested here.
+    pub fn show_picture(&self) {
+        self.job(Job::Page(2));
+    }
+    pub fn send_pending(&self) {
+        if let Some(p) = self.cfg().pending.clone() {
+            self.job(Job::Pending(Box::new(p)));
+        }
+    }
+    pub fn undo(&self) {
+        self.job(Job::Undo);
+    }
+
+    /// Switch to a profile: the pages show it, and it is sent to the keyboard.
+    pub fn use_profile(&self, name: &str) {
+        let found = self.edit(|c| {
+            let p = c.profiles.iter().find(|p| p.name == name).cloned()?;
+            // Pressing Use on the profile already in use sends everything again.
+            let again = c.active.as_deref() == Some(name);
+            c.lighting = p.lighting;
+            if let Some(v) = &p.colours {
+                c.colours = v.clone();
+            }
+            if let Some(v) = &p.keys {
+                c.keys = v.clone();
+            }
+            if let Some(v) = &p.picture {
+                c.picture = Some(v.clone());
+            }
+            c.active = Some(p.name.clone());
+            Some((p, again))
+        });
+        if let Some((p, again)) = found {
+            self.job(Job::Profile(Box::new(p), again));
+        }
+    }
+}
+
+struct Worker {
+    core: Core,
+    /// When lighting was last sent, so dragging a slider makes one undo step.
+    last_lights: Option<Instant>,
+    clock_done: bool,
+}
+
+/// Lighting changes this close together undo as one.
+const SAME_CHANGE: Duration = Duration::from_secs(3);
+
+impl Worker {
+    fn run(mut self, rx: Receiver<Job>) {
+        let mut ajazz_at: Option<Instant> = None;
+        loop {
+            self.probe();
+            if ajazz_at.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
+                ajazz_at = Some(Instant::now());
+                let on = self.core.0.demo.is_none() && crate::platform::ajazz_running();
+                let mut l = self.core.live_mut();
+                if l.ajazz != on {
+                    l.ajazz = on;
+                    drop(l);
+                    (self.core.0.repaint)();
+                }
+            }
+            match rx.recv_timeout(Duration::from_millis(1500)) {
+                Ok(first) => {
+                    let mut jobs = vec![first];
+                    jobs.extend(rx.try_iter());
+                    for (i, j) in drop_stale(jobs).into_iter().enumerate() {
+                        if i > 0 {
+                            self.probe();
+                        }
+                        self.execute(j);
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+    }
+
+    fn probe(&mut self) {
+        let conn = match &self.core.0.demo {
+            Some(c) => c.clone(),
+            None => match Keyboard::open() {
+                Ok(k) if k.connection() == Connection::Wired => Conn::Cable,
+                Ok(_) => Conn::Dongle,
+                Err(Error::NotFound(m)) if m.contains("Bluetooth") => Conn::Bluetooth,
+                Err(Error::NotFound(_)) => Conn::None,
+                Err(_) => Conn::Error("The keyboard is in use by another program.".into()),
+            },
+        };
+        let ready = conn.ready();
+        let changed = {
+            let mut l = self.core.live_mut();
+            let changed = l.conn != conn;
+            l.conn = conn;
+            changed
+        };
+        if changed {
+            (self.core.0.repaint)();
+        }
+        if ready && !self.clock_done {
+            self.clock_done = true;
+            if self.core.cfg().clock_on_start {
+                self.execute(Job::Clock);
+            }
+        }
+    }
+
+    fn wired(&self) -> bool {
+        self.core.live_mut().conn == Conn::Cable
+    }
+
+    fn execute(&mut self, job: Job) {
+        self.core.live_mut().busy = true;
+        (self.core.0.repaint)();
+        let r = self.perform(job);
+        {
+            let mut l = self.core.live_mut();
+            l.busy = false;
+            l.sending = None;
+        }
+        match r {
+            Ok(m) => self.core.say(m, false),
+            Err(e) => self.core.say(e, true),
+        }
+    }
+
+    fn perform(&mut self, job: Job) -> Result<String, String> {
+        match job {
+            Job::Lights(l) => {
+                self.send(Part::Lights(l.clone()))?;
+                let same = self.last_lights.is_some_and(|t| t.elapsed() < SAME_CHANGE) && matches!(l, Lights::Effect(_));
+                self.last_lights = Some(Instant::now());
+                self.record(vec![Part::Lights(l)], !same);
+                self.core.edit(|c| c.active = None);
+                Ok("Lighting sent.".into())
+            }
+            Job::Keys(k) => {
+                self.send(Part::Keys(k.clone()))?;
+                self.record(vec![Part::Keys(k)], true);
+                Ok("Keys and macros sent.".into())
+            }
+            Job::System(s) => {
+                self.send(Part::System(s))?;
+                self.record(vec![Part::System(s)], true);
+                Ok("Keyboard settings sent.".into())
+            }
+            Job::Picture(p) => {
+                self.send(Part::Picture(p.clone()))?;
+                let m = format!("{} sent.", p.name);
+                self.record(vec![Part::Picture(p)], true);
+                self.core.edit(|c| c.active = None);
+                Ok(m)
+            }
+            Job::Clock => {
+                if self.core.0.demo.is_none() {
+                    let kb = open()?;
+                    kb.set_clock(&actions::now()).map_err(say_error)?;
+                }
+                Ok("Clock set. The keyboard's screen now shows the clock.".into())
+            }
+            Job::Page(n) => {
+                if self.core.0.demo.is_none() {
+                    open()?.set_clock_page(&actions::now(), n).map_err(say_error)?;
+                }
+                Ok("Asked the keyboard to show your picture. Did its screen change?".into())
+            }
+            Job::Profile(p, again) => self.profile(*p, again),
+            Job::Pending(p) => {
+                if !self.wired() {
+                    return Err("Plug in the USB cable and move the switch on the keyboard to wired first.".into());
+                }
+                let mut done = Vec::new();
+                if let Some(colours) = &p.colours {
+                    let l = Part::Lights(Lights::Keys { brightness: p.brightness.max(1), colours: colours.clone() });
+                    self.send(l.clone())?;
+                    done.push(l);
+                }
+                if let Some(pic) = &p.picture {
+                    let r = self.send(Part::Picture(pic.clone()));
+                    if let Err(e) = r {
+                        self.record(done, true);
+                        return Err(e);
+                    }
+                    done.push(Part::Picture(pic.clone()));
+                }
+                self.record(done, true);
+                self.core.edit(|c| c.pending = None);
+                Ok(format!("{} finished sending.", p.profile))
+            }
+            Job::Undo => self.undo(),
+        }
+    }
+
+    fn profile(&mut self, p: Profile, again: bool) -> Result<String, String> {
+        let wired = self.wired();
+        let on = self.core.cfg().on_keyboard.clone();
+        let mut done = Vec::new();
+        // A new profile replaces whatever was still waiting for the cable.
+        self.core.edit(|c| c.pending = None);
+        let result = (|| -> Result<Option<Pending>, String> {
+            let lights = match &p.colours {
+                Some(c) if wired => Lights::Keys { brightness: p.lighting.brightness.max(1), colours: c.clone() },
+                _ => Lights::Effect(p.lighting),
+            };
+            self.send(Part::Lights(lights.clone()))?;
+            done.push(Part::Lights(lights));
+            if let Some(k) = &p.keys {
+                if again || on.keys.as_ref() != Some(k) {
+                    self.send(Part::Keys(k.clone()))?;
+                    done.push(Part::Keys(k.clone()));
+                }
+            }
+            // Don't spend minutes sending a picture that's already there.
+            let picture = p.picture.clone().filter(|x| again || on.picture.as_ref() != Some(x));
+            if wired {
+                if let Some(pic) = picture {
+                    self.send(Part::Picture(pic.clone()))?;
+                    done.push(Part::Picture(pic));
+                }
+                return Ok(None);
+            }
+            Ok((picture.is_some() || p.colours.is_some()).then(|| Pending {
+                profile: p.name.clone(),
+                picture,
+                colours: p.colours.clone(),
+                brightness: p.lighting.brightness,
+            }))
+        })();
+        self.record(done, true);
+        let pending = result?;
+        let waiting = pending.is_some();
+        self.core.edit(|c| c.pending = pending);
+        Ok(if waiting {
+            format!("{}: lighting sent. The rest needs the USB cable.", p.name)
+        } else {
+            format!("Switched to {}.", p.name)
+        })
+    }
+
+    fn undo(&mut self) -> Result<String, String> {
+        let Some(step) = self.core.cfg().undo.last().cloned() else { return Err("There's nothing to undo.".into()) };
+        let needs_cable = |p: &Part| matches!(p, Part::Picture(_) | Part::Lights(Lights::Keys { .. }));
+        if !self.wired() && step.parts.iter().any(needs_cable) {
+            return Err("Undoing this needs the USB cable. Plug it in and move the switch to wired.".into());
+        }
+        for p in &step.parts {
+            self.send(p.clone())?;
+        }
+        self.last_lights = None;
+        self.core.edit(|c| {
+            c.undo.pop();
+            c.active = None;
+            for p in &step.parts {
+                c.on_keyboard.replace(p.clone());
+                match p.clone() {
+                    Part::Lights(Lights::Effect(l)) => c.lighting = l,
+                    Part::Lights(Lights::Keys { colours, .. }) => c.colours = colours,
+                    Part::Keys(k) => c.keys = k,
+                    Part::System(s) => c.system = s,
+                    Part::Picture(p) => c.picture = Some(p),
+                }
+            }
+        });
+        let names: Vec<_> = step.parts.iter().map(Part::label).collect();
+        Ok(format!("Put back the previous {}.", names.join(" and ")))
+    }
+
+    /// Remember what was sent, and (if `undoable`) what it replaced.
+    fn record(&self, sent: Vec<Part>, undoable: bool) {
+        if sent.is_empty() {
+            return;
+        }
+        self.core.edit(|c| {
+            let old: Vec<Part> = sent.into_iter().filter_map(|p| c.on_keyboard.replace(p)).collect();
+            if undoable {
+                c.push_undo(old);
+            }
+        });
+    }
+
+    fn send(&self, part: Part) -> Result<(), String> {
+        if let Part::Picture(p) = &part {
+            return self.send_picture(p);
+        }
+        let layout = self.core.cfg().text.layout();
+        let ready = Ready::build(&part, layout)?;
+        if self.core.0.demo.is_some() {
+            std::thread::sleep(Duration::from_millis(60));
+            return if matches!(ready, Ready::Colours(..)) && !self.wired() { Err(NEEDS_CABLE.into()) } else { Ok(()) };
+        }
+        let kb = open()?;
+        match ready {
+            Ready::Effect(l) => kb.set_lighting(&l),
+            Ready::Colours(c) => {
+                if kb.connection() != Connection::Wired {
+                    return Err(NEEDS_CABLE.into());
+                }
+                actions::send_key_colors(&kb, &c)
+            }
+            Ready::Keys(k) => kb.set_keymaps(&k.normal, &k.fn_layer, &k.macros),
+            Ready::System(s) => kb.set_system(&s),
+        }
+        .map_err(say_error)
+    }
+
+    fn send_picture(&self, p: &Picture) -> Result<(), String> {
+        if !self.wired() {
+            return Err(NEEDS_CABLE.into());
+        }
+        let show = |v: f32| {
+            self.core.live_mut().sending = Some((p.name.clone(), v));
+            (self.core.0.repaint)();
+        };
+        show(0.0);
+        let d = picture::decode(&self.core.0.store.picture_path(&p.file), false)?;
+        let blocks = picture::blocks(&d, p);
+        drop(d);
+        let start = Instant::now();
+        if self.core.0.demo.is_some() {
+            for i in 0..=40 {
+                show(i as f32 / 40.0);
+                std::thread::sleep(Duration::from_millis(80));
+            }
+            return Ok(());
+        }
+        open()?.upload_screen(&blocks, |i, n| show(i as f32 / n.max(1) as f32)).map_err(say_error)?;
+        let rate = start.elapsed().as_secs_f32() / blocks.len().max(1) as f32;
+        if (0.005..2.0).contains(&rate) {
+            self.core.edit(|c| c.secs_per_block = rate);
+        }
+        Ok(())
+    }
+}
+
+/// Lighting changes pile up while something else is sending: only the newest matters.
+fn drop_stale(jobs: Vec<Job>) -> Vec<Job> {
+    let last = jobs.iter().rposition(|j| matches!(j, Job::Lights(Lights::Effect(_))));
+    let mut i = 0;
+    let mut jobs = jobs;
+    jobs.retain(|j| {
+        let keep = !matches!(j, Job::Lights(Lights::Effect(_))) || Some(i) == last;
+        i += 1;
+        keep
+    });
+    jobs
+}
+
+const NEEDS_CABLE: &str = "This needs the USB cable. Plug it in and move the switch on the keyboard to wired.";
+
+/// A part checked and turned into what the keyboard code takes.
+enum Ready {
+    Effect(ak820::Lighting),
+    Colours(KeyColors),
+    Keys(ak820::profile::CompiledKeymap),
+    System(ak820::protocol::SystemSettings),
+}
+
+impl Ready {
+    fn build(part: &Part, layout: TextLayout) -> Result<Ready, String> {
+        Ok(match part {
+            Part::Lights(Lights::Effect(l)) => Ready::Effect(*l),
+            Part::Lights(Lights::Keys { brightness, colours }) => {
+                let c = KeyColors { base: Rgb(0, 0, 0), brightness: *brightness, keys: colours.clone() };
+                c.resolve().map_err(say_error)?;
+                Ready::Colours(c)
+            }
+            Part::Keys(k) => Ready::Keys(k.keymap.compile_for(&k.macros, layout).map_err(say_error)?),
+            Part::System(s) => Ready::System(s.settings().map_err(say_error)?),
+            Part::Picture(_) => unreachable!("pictures are sent by send_picture"),
+        })
+    }
+}
+
+fn open() -> Result<Keyboard, String> {
+    Keyboard::open().map_err(say_error)
+}
+
+pub fn say_error(e: Error) -> String {
+    match e {
+        Error::NotFound(m) if m.contains("Bluetooth") => Conn::Bluetooth.text(),
+        Error::NotFound(_) => "Keyboard not found. Plug in the dongle or the USB cable.".into(),
+        Error::Hid(_) => "The keyboard didn't accept that. Close the Ajazz software and try again.".into(),
+        Error::Transfer(m) if m.contains("receiver did not answer") => {
+            "The dongle didn't answer. Press a key to wake the keyboard, then try again.".into()
+        }
+        e => {
+            let s = e.to_string();
+            let mut c = s.chars();
+            c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::tests::{full_config, temp_store};
+    use ak820::lighting::{Lighting, Mode};
+
+    fn demo(name: &str, conn: Conn) -> Core {
+        let st = temp_store(name);
+        let c = full_config(&st);
+        st.save(&Config { undo: vec![], pending: None, on_keyboard: OnKeyboard::default(), ..c }).unwrap();
+        Core::start(st, Some(conn), Arc::new(|| {}))
+    }
+
+    fn wait(c: &Core, want: &str) {
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(50));
+            let l = c.live();
+            if !l.busy && l.message.contains(want) {
+                return;
+            }
+        }
+        panic!("never saw '{want}', last: {}", c.live().message);
+    }
+
+    #[test]
+    fn dongle_profile_waits_for_the_cable() {
+        let c = demo("dongle", Conn::Dongle);
+        c.use_profile("Gaming");
+        wait(&c, "needs the USB cable");
+        let cfg = c.cfg().clone();
+        let p = cfg.pending.unwrap();
+        assert!(p.picture.is_some() && p.colours.is_some());
+        assert_eq!(cfg.active.as_deref(), Some("Gaming"));
+        // The light effect is used until then.
+        assert!(matches!(cfg.on_keyboard.lights, Some(Lights::Effect(_))));
+        assert!(cfg.on_keyboard.picture.is_none());
+        c.send_pending();
+        wait(&c, "Plug in the USB cable");
+        assert!(c.cfg().pending.is_some());
+    }
+
+    #[test]
+    fn cable_profile_sends_everything_once() {
+        let c = demo("cable", Conn::Cable);
+        c.use_profile("Gaming");
+        wait(&c, "Switched to Gaming");
+        let on = c.cfg().on_keyboard.clone();
+        assert!(matches!(on.lights, Some(Lights::Keys { .. })));
+        assert!(on.picture.is_some() && on.keys.is_some());
+        assert!(c.cfg().pending.is_none());
+        assert_eq!(c.store().load().on_keyboard, on);
+    }
+
+    #[test]
+    fn undo_puts_back_the_last_thing() {
+        let c = demo("undo", Conn::Dongle);
+        let set = |m| {
+            c.edit(|x| x.lighting = Lighting::new(m));
+            c.send_lighting();
+        };
+        set(Mode::Static);
+        wait(&c, "Lighting sent");
+        // Nothing is known about what was there before the first send.
+        assert!(c.cfg().undo.is_empty());
+        std::thread::sleep(SAME_CHANGE);
+        c.say("", false);
+        set(Mode::Ripples);
+        wait(&c, "Lighting sent");
+        assert_eq!(c.cfg().undo.len(), 1);
+        c.undo();
+        wait(&c, "Put back the previous lighting");
+        assert_eq!(c.cfg().lighting.mode, Mode::Static);
+        assert!(c.cfg().undo.is_empty());
+        c.undo();
+        wait(&c, "nothing to undo");
+    }
+
+    #[test]
+    fn only_the_newest_lighting_is_sent() {
+        let l = |m| Job::Lights(Lights::Effect(Lighting::new(m)));
+        let v = drop_stale(vec![l(Mode::Static), Job::Clock, l(Mode::Off), l(Mode::Tilt)]);
+        assert_eq!(v.len(), 2);
+        assert!(matches!(&v[1], Job::Lights(Lights::Effect(x)) if x.mode == Mode::Tilt));
+    }
+}
