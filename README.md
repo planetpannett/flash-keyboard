@@ -45,7 +45,7 @@ so for longer GIFs you can keep one section or use the whole GIF less smoothly.
 ![Screen page](docs/screenshots/screen.png)
 
 ### Profiles
-Save a GIF and lighting under a name, and switch both in one click or from the tray icon. A profile can include your
+Save a GIF and lighting, with its own colour strength, under a name, and switch both in one click or from the tray icon. A profile can include your
 key colours, key changes and macros too. Export your profiles to a file to back them up or move them to another PC.
 
 ![Profiles page](docs/screenshots/profiles.png)

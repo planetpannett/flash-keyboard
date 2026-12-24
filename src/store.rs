@@ -87,6 +87,9 @@ pub struct KeySet {
 pub struct Profile {
     pub name: String,
     pub lighting: Lighting,
+    /// Colour strength. `None` in profiles from before it was saved: keeps the current one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strength: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<Picture>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -129,6 +132,8 @@ impl Part {
 #[serde(default)]
 pub struct OnKeyboard {
     pub lights: Option<Lights>,
+    /// The colour strength the lights were sent with.
+    pub strength: Option<u8>,
     pub keys: Option<KeySet>,
     pub system: Option<System>,
     pub picture: Option<Picture>,
@@ -159,6 +164,9 @@ pub struct Pending {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UndoStep {
     pub parts: Vec<Part>,
+    /// Colour strength to go back to with the lights.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strength: Option<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -242,11 +250,11 @@ impl Config {
         }
     }
 
-    pub fn push_undo(&mut self, parts: Vec<Part>) {
+    pub fn push_undo(&mut self, parts: Vec<Part>, strength: Option<u8>) {
         if parts.is_empty() {
             return;
         }
-        self.undo.push(UndoStep { parts });
+        self.undo.push(UndoStep { strength: strength.filter(|_| parts.iter().any(|p| matches!(p, Part::Lights(_)))), parts });
         if self.undo.len() > MAX_UNDO {
             self.undo.remove(0);
         }
@@ -500,12 +508,13 @@ pub mod tests {
         c.profiles.push(Profile {
             name: "Gaming".into(),
             lighting: c.lighting,
+            strength: Some(7),
             picture: Some(pic.clone()),
             colours: Some(Colours::from([("w".to_string(), Rgb(255, 0, 0))])),
             keys: Some(keys.clone()),
         });
         c.keys = keys;
-        c.push_undo(vec![Part::Lights(Lights::Effect(c.lighting)), Part::Picture(pic.clone())]);
+        c.push_undo(vec![Part::Lights(Lights::Effect(c.lighting)), Part::Picture(pic.clone())], Some(2));
         c.pending = Some(Pending { profile: "Gaming".into(), picture: Some(pic), colours: None, brightness: 4 });
         c.on_keyboard.replace(Part::Lights(Lights::Keys { brightness: 3, colours: c.profiles[0].colours.clone().unwrap() }));
         c

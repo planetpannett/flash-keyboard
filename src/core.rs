@@ -192,6 +192,9 @@ impl Core {
             // Pressing Use on the profile already in use sends everything again.
             let again = c.active.as_deref() == Some(name);
             c.lighting = p.lighting;
+            if let Some(v) = p.strength {
+                c.colour_strength = v;
+            }
             if let Some(v) = &p.colours {
                 c.colours = v.clone();
             }
@@ -337,9 +340,9 @@ impl Worker {
                 self.last_lights = Some(Instant::now());
                 self.record(vec![Part::Lights(l.clone())], !same);
                 self.core.edit(|c| {
-                    // Changing only the colour strength doesn't stop a profile being in use.
                     let p = c.profiles.iter().find(|p| Some(&p.name) == c.active.as_ref());
-                    if !p.is_some_and(|p| p.colours.is_none() && Lights::Effect(p.lighting) == l) {
+                    let same = |p: &Profile| p.colours.is_none() && Lights::Effect(p.lighting) == l && p.strength.is_none_or(|s| s == c.colour_strength);
+                    if !p.is_some_and(same) {
                         c.active = None;
                     }
                 });
@@ -455,13 +458,23 @@ impl Worker {
         if !self.wired() && step.parts.iter().any(needs_cable) {
             return Err("Undoing this needs the USB cable. Plug it in and move the switch to wired.".into());
         }
+        let before = self.core.cfg().colour_strength;
+        if let Some(s) = step.strength {
+            self.core.edit(|c| c.colour_strength = s);
+        }
         for p in &step.parts {
-            self.send(p.clone())?;
+            if let Err(e) = self.send(p.clone()) {
+                self.core.edit(|c| c.colour_strength = before);
+                return Err(e);
+            }
         }
         self.last_lights = None;
         self.core.edit(|c| {
             c.undo.pop();
             c.active = None;
+            if step.strength.is_some() {
+                c.on_keyboard.strength = step.strength;
+            }
             for p in &step.parts {
                 c.on_keyboard.replace(p.clone());
                 match p.clone() {
@@ -483,9 +496,21 @@ impl Worker {
             return;
         }
         self.core.edit(|c| {
-            let old: Vec<Part> = sent.into_iter().filter_map(|p| c.on_keyboard.replace(p)).collect();
+            let strength = c.on_keyboard.strength;
+            let lights = c.on_keyboard.lights.clone();
+            let sent_lights = sent.iter().any(|p| matches!(p, Part::Lights(_)));
+            let mut old: Vec<Part> = sent.into_iter().filter_map(|p| c.on_keyboard.replace(p)).collect();
+            if sent_lights {
+                c.on_keyboard.strength = Some(c.colour_strength);
+                // The same lights at another strength still look different.
+                if let (Some(l), true) = (lights, strength.is_some_and(|s| s != c.colour_strength)) {
+                    if !old.iter().any(|p| matches!(p, Part::Lights(_))) {
+                        old.push(Part::Lights(l));
+                    }
+                }
+            }
             if undoable {
-                c.push_undo(old);
+                c.push_undo(old, strength);
             }
         });
     }
@@ -671,6 +696,7 @@ mod tests {
         let p = cfg.pending.unwrap();
         assert!(p.picture.is_some() && p.colours.is_some());
         assert_eq!(cfg.active.as_deref(), Some("Gaming"));
+        assert_eq!((cfg.colour_strength, cfg.on_keyboard.strength), (7, Some(7)), "the profile's own strength");
         // The light effect is used until then.
         assert!(matches!(cfg.on_keyboard.lights, Some(Lights::Effect(_))));
         assert!(cfg.on_keyboard.picture.is_none());
@@ -727,6 +753,24 @@ mod tests {
         assert_eq!(amber(2), Rgb(255, 116, 3));
         assert!((0..10).all(|s| amber(s + 1).1 < amber(s).1), "every step is deeper");
         assert!(amber(10).1 > 10, "still amber-ish at the top");
+    }
+
+    #[test]
+    fn undo_puts_the_strength_back() {
+        let c = demo("strength", Conn::Dongle);
+        let set = |v| {
+            c.say("", false);
+            c.edit(|x| x.colour_strength = v);
+            c.send_lighting();
+            wait(&c, "Lighting sent");
+        };
+        set(3);
+        std::thread::sleep(SAME_CHANGE);
+        set(9);
+        assert_eq!(c.cfg().undo.len(), 1);
+        c.undo();
+        wait(&c, "Put back the previous lighting");
+        assert_eq!(c.cfg().colour_strength, 3);
     }
 
     #[test]

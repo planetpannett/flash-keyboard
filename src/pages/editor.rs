@@ -17,6 +17,7 @@ pub struct Editor {
     pub picture: Option<Picture>,
     choices: Vec<Picture>,
     lighting: Lighting,
+    strength: u8,
     colours: Option<Colours>,
     old_colours: Option<Colours>,
     keys: Option<KeySet>,
@@ -32,6 +33,7 @@ impl Editor {
             picture: c.picture.clone(),
             choices: choices(c),
             lighting: c.lighting,
+            strength: c.colour_strength,
             colours: None,
             old_colours: None,
             keys: None,
@@ -48,6 +50,7 @@ impl Editor {
             picture: p.picture.clone(),
             choices: choices(c),
             lighting: p.lighting,
+            strength: p.strength.unwrap_or(c.colour_strength),
             colours: p.colours.clone(),
             old_colours: p.colours.clone(),
             keys: p.keys.clone(),
@@ -64,6 +67,7 @@ impl Editor {
         let p = Profile {
             name: self.name.trim().to_string(),
             lighting: self.lighting,
+            strength: Some(self.strength),
             picture: self.picture.clone(),
             colours: self.colours.clone(),
             keys: self.keys.clone(),
@@ -147,6 +151,15 @@ impl App {
                 cols[0].with_layout(plain_layout, |ui| {
                     ui.spacing_mut().item_spacing.y = 6.0;
                     brightness(ui, &mut e.lighting);
+                    let picked = e.lighting.mode.caps().color && (!e.lighting.rainbow || e.lighting.mode == Mode::Static);
+                    if picked || e.colours.is_some() {
+                        let mut f = e.strength as f32;
+                        if slider(ui, "Colour strength", &mut f, 0.0..=10.0, 1.0, &e.strength.to_string()).changed() {
+                            e.strength = f.round() as u8;
+                        }
+                    } else if e.lighting.mode.caps().color {
+                        muted(ui, &p, "Turn Rainbow off to change the colour strength.");
+                    }
                     if e.lighting.mode.caps().speed {
                         speed(ui, &mut e.lighting);
                     }
@@ -243,8 +256,10 @@ mod tests {
         let mut e = Editor::edit(&c, 0);
         e.name = "Films".into();
         e.lighting.mode = Mode::Breath;
+        e.strength = 8;
         e.save(&mut c).unwrap();
         assert_eq!((c.profiles.len(), c.profiles[0].name.as_str()), (1, "Films"));
+        assert_eq!(c.profiles[0].strength, Some(8));
         assert_eq!(c.active, None, "a changed profile isn't on the keyboard yet");
     }
 }

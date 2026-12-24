@@ -99,9 +99,9 @@ pub fn config(store: &Store) -> Config {
     }
     c.keys.keymap.fn_layer.insert("m".into(), "macro:Email sign-off".into());
     c.profiles = vec![
-        Profile { name: "Movie night".into(), lighting: light(Mode::Breath, Rgb(0xFF, 0x4F, 0xA3), false), picture: Some(sunset), colours: None, keys: None },
-        Profile { name: "Gaming".into(), lighting: light(Mode::Static, blue, false), picture: Some(neon), colours: Some(c.colours.clone()), keys: Some(c.keys.clone()) },
-        Profile { name: "Everyday".into(), lighting: light(Mode::Rolling, amber, true), picture: Some(night), colours: None, keys: None },
+        Profile { name: "Movie night".into(), lighting: light(Mode::Breath, Rgb(0xFF, 0x4F, 0xA3), false), strength: Some(4), picture: Some(sunset), colours: None, keys: None },
+        Profile { name: "Gaming".into(), lighting: light(Mode::Static, blue, false), strength: Some(4), picture: Some(neon), colours: Some(c.colours.clone()), keys: Some(c.keys.clone()) },
+        Profile { name: "Everyday".into(), lighting: light(Mode::Rolling, amber, true), strength: Some(4), picture: Some(night), colours: None, keys: None },
     ];
     c.active = Some("Everyday".into());
     c
