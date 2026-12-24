@@ -63,6 +63,7 @@ impl App {
             &p,
             |_, x, y, w| Look { light: keyboard::effect(&before, x, y, w, t), selected: false, changed: false, locked: false },
             false,
+            false,
         );
         let mut l2 = l;
         two(
@@ -175,6 +176,7 @@ impl App {
                 locked: false,
             },
             true,
+            false,
         );
         if let Some(k) = hit.filter(|k| colours.get(*k) != Some(&brush)) {
             self.core.edit(|c| c.colours.insert(k.to_string(), brush));

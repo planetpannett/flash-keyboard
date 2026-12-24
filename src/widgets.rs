@@ -106,7 +106,7 @@ pub fn row(ui: &mut Ui, text: &str, add: impl FnOnce(&mut Ui)) {
 pub fn combo<T: PartialEq + Copy>(ui: &mut Ui, id: &str, width: f32, value: &mut T, items: &[(T, &str)]) -> bool {
     let now = items.iter().find(|(v, _)| v == value).map(|x| x.1).unwrap_or("");
     let before = *value;
-    egui::ComboBox::from_id_salt(id).width(width).selected_text(now).show_ui(ui, |ui| {
+    egui::ComboBox::from_id_salt(id).width(width).height(360.0).selected_text(now).show_ui(ui, |ui| {
         for (v, name) in items {
             menu_item(ui, value, *v, name);
         }

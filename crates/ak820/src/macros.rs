@@ -188,7 +188,7 @@ const ALT_GR: u8 = 0xE6;
 ///
 /// The keyboard sends key positions, not letters, so the same macro types different
 /// symbols under a UK and a US Windows layout.
-fn char_usages(c: char, layout: TextLayout) -> Option<Vec<u8>> {
+pub fn char_usages(c: char, layout: TextLayout) -> Option<Vec<u8>> {
     if layout == TextLayout::Uk {
         // 0x31 (the key above Enter) is # on a UK layout; 0x64 is the extra UK \\ key.
         let uk = match c {

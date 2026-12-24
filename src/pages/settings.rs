@@ -24,11 +24,29 @@ impl App {
                     ui.set_min_height(300.0);
                     ui.spacing_mut().item_spacing.y = 6.0;
                     heading(ui, "Keyboard");
-                    let before = app.core.cfg().system;
-                    let mut s = before;
+                    let (before, before_sleep) = {
+                        let c = app.core.cfg();
+                        (c.system, c.app_sleep)
+                    };
+                    let (mut s, mut app_sleep) = (before, before_sleep);
                     row(ui, "Sleep after", |ui| {
-                        combo(ui, "sleep", 160.0, &mut s.sleep, &[(SleepTime::Min1, "1 minute"), (SleepTime::Min5, "5 minutes"), (SleepTime::Min30, "30 minutes"), (SleepTime::Never, "Never")]);
+                        let mut v = (s.sleep, app_sleep.filter(|_| s.sleep == SleepTime::Min30));
+                        let items = [
+                            ((SleepTime::Min1, None), "1 minute"),
+                            ((SleepTime::Min5, None), "5 minutes"),
+                            ((SleepTime::Min30, Some(10)), "10 minutes"),
+                            ((SleepTime::Min30, Some(15)), "15 minutes"),
+                            ((SleepTime::Min30, Some(20)), "20 minutes"),
+                            ((SleepTime::Min30, None), "30 minutes"),
+                            ((SleepTime::Never, None), "Never"),
+                        ];
+                        if combo(ui, "sleep", 160.0, &mut v, &items) {
+                            (s.sleep, app_sleep) = v;
+                        }
                     });
+                    if app_sleep.is_some() && s.sleep == SleepTime::Min30 {
+                        muted(ui, &p, "Flash Keyboard must be running for this one, in the tray is fine. Otherwise it's 30 minutes.");
+                    }
                     row(ui, "Fn key", |ui| {
                         combo(ui, "fn", 160.0, &mut s.fn_mode, &[(FnMode::Hold, "Hold"), (FnMode::Toggle, "Press on and off")]);
                     });
@@ -38,8 +56,8 @@ impl App {
                     check_row(ui, &p, "Block the Windows key", &mut s.block_win);
                     check_row(ui, &p, "Block Alt + Tab", &mut s.block_alt_tab);
                     check_row(ui, &p, "Block Alt + F4", &mut s.block_alt_f4);
-                    if s != before {
-                        app.core.edit(|c| c.system = s);
+                    if s != before || app_sleep != before_sleep {
+                        app.core.edit(|c| (c.system, c.app_sleep) = (s, app_sleep));
                         app.core.say("Not sent yet. Press Send to keyboard when you're ready.", false);
                     }
                     row(ui, "Factory reset", |ui| {

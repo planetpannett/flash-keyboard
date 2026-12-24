@@ -183,6 +183,11 @@ pub struct Config {
     pub colours: Colours,
     pub keys: KeySet,
     pub system: System,
+    /// Sleep after this many minutes when the keyboard has no such setting of its own. It is then
+    /// set to 30, and the app shortens that when nobody has been using the PC.
+    pub app_sleep: Option<u8>,
+    /// The app has shortened the keyboard's timer and still has to put it back.
+    pub sleep_shortened: bool,
     pub picture: Option<Picture>,
     pub pending: Option<Pending>,
     pub on_keyboard: OnKeyboard,
@@ -208,6 +213,8 @@ impl Default for Config {
             colours: Colours::new(),
             keys: KeySet::default(),
             system: System::default(),
+            app_sleep: None,
+            sleep_shortened: false,
             picture: None,
             pending: None,
             on_keyboard: OnKeyboard::default(),

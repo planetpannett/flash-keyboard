@@ -32,6 +32,10 @@ mod win {
     #[link(name = "user32")]
     extern "system" {
         fn GetKeyboardLayout(thread: u32) -> usize;
+        fn GetKeyboardLayoutList(n: i32, list: *mut usize) -> i32;
+        fn GetForegroundWindow() -> *mut c_void;
+        fn GetWindowThreadProcessId(h: *mut c_void, pid: *mut u32) -> u32;
+        fn PostMessageW(h: *mut c_void, msg: u32, w: usize, l: isize) -> i32;
         fn FindWindowW(class: *const u16, title: *const u16) -> *mut c_void;
         fn ShowWindow(h: *mut c_void, cmd: i32) -> i32;
         fn IsIconic(h: *mut c_void) -> i32;
@@ -63,15 +67,73 @@ mod win {
         out
     }
 
+    /// Seconds since anyone last typed or moved the mouse.
+    pub fn idle_secs() -> u32 {
+        #[repr(C)]
+        struct LastInput {
+            size: u32,
+            time: u32,
+        }
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetLastInputInfo(i: *mut LastInput) -> i32;
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetTickCount() -> u32;
+        }
+        let mut i = LastInput { size: 8, time: 0 };
+        // SAFETY: the struct has the size it says.
+        unsafe {
+            if GetLastInputInfo(&mut i) == 0 {
+                return 0;
+            }
+            GetTickCount().wrapping_sub(i.time) / 1000
+        }
+    }
+
     pub fn ajazz_running() -> bool {
         process_names().iter().any(|n| super::is_ajazz(n))
     }
 
-    /// UK (0x0809) and Irish (0x1809) layouts put the symbols in the same places.
+    /// The layout in use where the user is typing. A layout handle is (layout, language).
     pub fn windows_layout_is_uk() -> bool {
-        // SAFETY: no pointers involved.
-        let id = unsafe { GetKeyboardLayout(0) } & 0xFFFF;
-        id == 0x0809 || id == 0x1809
+        // SAFETY: a null window or process id is allowed; nothing is written.
+        let id = unsafe {
+            let t = GetWindowThreadProcessId(GetForegroundWindow(), std::ptr::null_mut());
+            match GetKeyboardLayout(t) {
+                0 => GetKeyboardLayout(0),
+                v => v,
+            }
+        };
+        super::handle_is_uk(id)
+    }
+
+    /// Make Windows type with the UK or US layout, adding it if it isn't installed.
+    /// Other layouts are left alone, so it can be changed back in Windows too.
+    pub fn set_windows_layout(uk: bool) -> Result<(), String> {
+        let want = if uk { "00000809" } else { "00000409" };
+        let out = run_powershell(&super::LAYOUT_SCRIPT.replace("WANT", want));
+        let tip = out.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string();
+        let part = |s: &str| usize::from_str_radix(s, 16).ok();
+        let Some((lang, layout)) = tip.split_once(':').and_then(|(a, b)| Some((part(a)?, part(b)?))) else {
+            return Err("Windows wouldn't change the keyboard layout. You can change it in Windows Settings, under Language.".into());
+        };
+        let wanted = (layout & 0xFFFF) << 16 | lang & 0xFFFF;
+        // A layout that was just added takes a moment to load.
+        for _ in 0..25 {
+            let mut list = [0usize; 64];
+            // SAFETY: the list is as long as it says it is.
+            let n = unsafe { GetKeyboardLayoutList(64, list.as_mut_ptr()) }.clamp(0, 64) as usize;
+            if let Some(h) = list[..n].iter().find(|h| **h & 0xFFFF_FFFF == wanted) {
+                // Ask every open window to switch (WM_INPUTLANGCHANGEREQUEST).
+                // SAFETY: a broadcast message carrying a valid layout handle.
+                unsafe { PostMessageW(0xFFFF as *mut c_void, 0x0050, 0, *h as isize) };
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        Err("Windows has the new layout, but isn't using it yet. Sign out of Windows and back in.".into())
     }
 
     pub fn show_app_window(show: bool) {
@@ -143,11 +205,20 @@ pub use win::*;
 #[cfg(not(windows))]
 mod other {
     use std::path::PathBuf;
+    pub fn idle_secs() -> u32 {
+        0
+    }
     pub fn ajazz_running() -> bool {
         false
     }
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static UK: AtomicBool = AtomicBool::new(true);
     pub fn windows_layout_is_uk() -> bool {
-        true
+        UK.load(Ordering::Relaxed)
+    }
+    pub fn set_windows_layout(uk: bool) -> Result<(), String> {
+        UK.store(uk, Ordering::Relaxed);
+        Ok(())
     }
     pub fn set_autostart(_on: bool) -> bool {
         true
@@ -168,6 +239,34 @@ pub use other::*;
 
 pub const WINDOW_TITLE: &str = "Flash Keyboard";
 
+/// UK (0809) and Irish (1809) layouts put the symbols in the same places. The top half of a
+/// handle is the layout; the bottom half is the language, used for the odd ones (Fxxx).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn handle_is_uk(h: usize) -> bool {
+    let (layout, lang) = (h >> 16 & 0xFFFF, h & 0xFFFF);
+    let id = if layout == 0 || layout >= 0xF000 { lang } else { layout };
+    id == 0x0809 || id == 0x1809
+}
+
+/// Finds a WANT layout among the user's languages, or adds it to the first one, then makes it
+/// the default. Prints its id, such as 0809:00000409 (US keyboard, British English).
+#[cfg_attr(not(windows), allow(dead_code))]
+const LAYOUT_SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+$list = Get-WinUserLanguageList
+$tip = $null
+foreach ($l in $list) { foreach ($t in $l.InputMethodTips) { if (-not $tip -and $t -match '^[0-9A-Fa-f]{4}:WANT$') { $tip = $t } } }
+if (-not $tip) {
+  $old = $list[0].InputMethodTips | Where-Object { $_ -match '^[0-9A-Fa-f]{4}:[0-9A-Fa-f]{8}$' } | Select-Object -First 1
+  $lang = if ($old) { $old.Split(':')[0] } else { '0809' }
+  $tip = $lang + ':WANT'
+  $list[0].InputMethodTips.Add($tip)
+  Set-WinUserLanguageList $list -Force
+}
+Set-WinDefaultInputMethodOverride -InputTip $tip
+$tip
+"#;
+
 /// Ajazz's software runs as DeviceDriver.exe; the installer names its folder after the keyboard.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn is_ajazz(exe: &str) -> bool {
@@ -177,6 +276,15 @@ fn is_ajazz(exe: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn layout_handles() {
+        assert!(super::handle_is_uk(0x0809_0809));
+        assert!(!super::handle_is_uk(0x0409_0809), "US keyboard, British English");
+        assert!(super::handle_is_uk(0x0809_0409), "UK keyboard, American English");
+        assert!(super::handle_is_uk(0xF0AB_0809));
+        assert!(!super::handle_is_uk(0x0409_0409));
+    }
+
     #[test]
     fn spots_the_ajazz_software() {
         for n in ["DeviceDriver.exe", "AJAZZ Driver.exe", "AK820 Pro.exe"] {

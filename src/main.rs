@@ -25,6 +25,7 @@ const HELP: &str = "Flash Keyboard
   FlashKeyboard.exe                   open the app
   FlashKeyboard.exe /minimized        start in the system tray
   FlashKeyboard.exe /autostart on|off turn start with Windows on or off
+  FlashKeyboard.exe /layout uk|us     change the layout Windows types with
   FlashKeyboard.exe --demo cable      look around with sample data (or: --demo dongle)
   FlashKeyboard.exe --screen-test     test what the keyboard's screen can do";
 
@@ -48,6 +49,10 @@ fn main() {
         c.start_with_windows = on;
         let ok = store.save(&c).is_ok() && ok;
         std::process::exit(if ok { 0 } else { 1 });
+    }
+    if let Some(v) = value("layout") {
+        let ok = platform::set_windows_layout(v.eq_ignore_ascii_case("uk"));
+        std::process::exit(if ok.is_ok() { 0 } else { 1 });
     }
     let icon = egui::IconData { rgba: include_bytes!("../assets/icon_64.rgba").to_vec(), width: 64, height: 64 };
     if has("screen-test") {

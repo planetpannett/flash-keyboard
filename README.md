@@ -27,6 +27,9 @@ your own, shared by every page.
 ### Keys
 Make a key do something else, on its own or while holding Fn: another key, a shortcut, media and volume, a mouse click, a macro, or nothing.
 
+Switch between **UK** and **US** at the top of the page. This changes the layout Windows types with, so it applies to every
+keyboard on the PC. With UK there is no key for `\` and `|`, so you can put them on another key.
+
 ![Keys page](docs/screenshots/keys.png)
 
 ### Macros
@@ -48,7 +51,7 @@ key colours, key changes and macros too. Export your profiles to a file to back 
 ![Profiles page](docs/screenshots/profiles.png)
 
 ### Settings
-Sleep timer, Fn key mode, key response level, and blocking the Windows key, Alt + Tab or Alt + F4. Light, dark or automatic
+Sleep timer (1, 5, 10, 15, 20 or 30 minutes, or never), Fn key mode, key response level, and blocking the Windows key, Alt + Tab or Alt + F4. Light, dark or automatic
 theme, start with Windows, tray icon and update check.
 
 ![Settings page](docs/screenshots/settings.png)
@@ -71,6 +74,7 @@ If you use a profile on the dongle, the lights change and the rest waits. The ap
 
 - The keyboard can't be asked what is on it, so the app shows what **it** last sent.
 - Sending keys replaces every key change on the keyboard, including ones made in the Ajazz software.
+- The keyboard has no 10, 15 or 20 minute sleep setting. For those, the app puts it to sleep when the PC hasn't been used, so the app must be running and the keyboard on 2.4G.
 - Battery level isn't shown: on the keyboard this was tested with, the dongle always reported 0.
 - On 2.4G the screen may go back to the clock. Your GIF is still there: press **Fn + Del** to show it.
 - To put the keyboard back to factory settings, hold **Fn + Space** for 3 to 5 seconds.

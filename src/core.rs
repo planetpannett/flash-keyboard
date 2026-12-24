@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use ak820::macros::TextLayout;
-use ak820::profile::{KeyColors, System};
+use ak820::profile::{KeyColors, SleepTime, System};
 use ak820::{actions, Connection, Error, Keyboard, Rgb};
 
 use crate::picture;
@@ -99,7 +99,7 @@ impl Core {
             demo,
         }));
         let c = core.clone();
-        std::thread::spawn(move || Worker { core: c, last_lights: None, clock_done: false }.run(rx));
+        std::thread::spawn(move || Worker { core: c, last_lights: None, clock_done: false, sleep_retry: None }.run(rx));
         core
     }
 
@@ -215,6 +215,8 @@ struct Worker {
     /// When lighting was last sent, so dragging a slider makes one undo step.
     last_lights: Option<Instant>,
     clock_done: bool,
+    /// Don't try the sleep timer again before this.
+    sleep_retry: Option<Instant>,
 }
 
 /// Lighting changes this close together undo as one.
@@ -225,6 +227,7 @@ impl Worker {
         let mut ajazz_at: Option<Instant> = None;
         loop {
             self.probe();
+            self.sleep_timer();
             if ajazz_at.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
                 ajazz_at = Some(Instant::now());
                 let on = self.core.0.demo.is_none() && crate::platform::ajazz_running();
@@ -281,6 +284,32 @@ impl Worker {
         }
     }
 
+    /// Sleep times the keyboard doesn't have: a minute before the time is up, set its own timer
+    /// to 1 minute, and put 30 back once the PC is in use again.
+    fn sleep_timer(&mut self) {
+        if self.core.0.demo.is_some() || self.sleep_retry.is_some_and(|t| Instant::now() < t) {
+            return;
+        }
+        let (base, minutes, short) = {
+            let c = self.core.cfg();
+            (c.on_keyboard.system, c.app_sleep, c.sleep_shortened)
+        };
+        let Some(base) = base else { return };
+        let conn = self.core.live().conn;
+        let minutes = minutes.filter(|_| base.sleep == SleepTime::Min30 && conn == Conn::Dongle);
+        let Some(shorten) = sleep_step(minutes, crate::platform::idle_secs(), short) else { return };
+        if !conn.ready() {
+            return;
+        }
+        let s = if shorten { System { sleep: SleepTime::Min1, ..base } } else { base };
+        if self.send(Part::System(s)).is_ok() {
+            self.core.edit(|c| c.sleep_shortened = shorten);
+        } else {
+            // Most likely asleep already: it takes the setting once a key wakes it.
+            self.sleep_retry = Some(Instant::now() + Duration::from_secs(5));
+        }
+    }
+
     fn wired(&self) -> bool {
         self.core.live_mut().conn == Conn::Cable
     }
@@ -324,6 +353,7 @@ impl Worker {
             Job::System(s) => {
                 self.send(Part::System(s))?;
                 self.record(vec![Part::System(s)], true);
+                self.core.edit(|c| c.sleep_shortened = false);
                 Ok("Keyboard settings sent.".into())
             }
             Job::Picture(p) => {
@@ -517,6 +547,12 @@ impl Worker {
     }
 }
 
+/// What to do with the keyboard's own timer: `Some(true)` = shorten it, `Some(false)` = put it back.
+fn sleep_step(minutes: Option<u8>, idle: u32, short: bool) -> Option<bool> {
+    let due = minutes.is_some_and(|m| idle >= (m.max(2) as u32 - 1) * 60);
+    (due != short).then_some(due)
+}
+
 /// Lighting changes pile up while something else is sending: only the newest matters.
 fn drop_stale(jobs: Vec<Job>) -> Vec<Job> {
     let last = jobs.iter().rposition(|j| matches!(j, Job::Lights(Lights::Effect(_))));
@@ -691,6 +727,16 @@ mod tests {
         assert_eq!(amber(2), Rgb(255, 116, 3));
         assert!((0..10).all(|s| amber(s + 1).1 < amber(s).1), "every step is deeper");
         assert!(amber(10).1 > 10, "still amber-ish at the top");
+    }
+
+    #[test]
+    fn sleep_times_the_keyboard_lacks() {
+        assert_eq!(sleep_step(Some(10), 8 * 60, false), None);
+        assert_eq!(sleep_step(Some(10), 9 * 60, false), Some(true));
+        assert_eq!(sleep_step(Some(10), 25 * 60, true), None, "only once");
+        assert_eq!(sleep_step(Some(10), 0, true), Some(false), "in use again");
+        assert_eq!(sleep_step(None, 9999, false), None);
+        assert_eq!(sleep_step(None, 9999, true), Some(false), "changed to another time meanwhile");
     }
 
     #[test]

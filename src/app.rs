@@ -55,6 +55,8 @@ pub struct App {
     /// When to send lighting: a moment after the last change, once the mouse is let go.
     pub lights_due: Option<Instant>,
     pub removing: bool,
+    /// Windows is changing layout.
+    pub switching: Arc<std::sync::atomic::AtomicBool>,
     /// Colour being painted with on the Key colours page.
     pub brush: Option<ak820::Rgb>,
     pub t: f32,
@@ -152,6 +154,7 @@ impl App {
             page: start.page,
             lights_due: None,
             removing: false,
+            switching: Default::default(),
             brush: None,
             t: 0.0,
             view: Rect::NOTHING,
@@ -543,7 +546,12 @@ impl eframe::App for App {
                 egui::Frame::none().inner_margin(egui::Margin { left: 26.0, right: 26.0, top: 16.0, bottom: 16.0 }).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
                     let (_, name, _, blurb) = PAGES[PAGES.iter().position(|x| x.0 == self.page).unwrap_or(0)];
-                    ui.label(RichText::new(name).font(display(26.0)));
+                    let title = ui.label(RichText::new(name).font(display(26.0))).rect;
+                    if self.page == Page::Keys {
+                        let r = Rect::from_min_max(Pos2::new(title.right() + 20.0, title.top()), Pos2::new(ui.max_rect().right(), title.top() + 38.0));
+                        let mut c = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(Layout::right_to_left(Align::Center)));
+                        self.layout_switch(&mut c);
+                    }
                     ui.label(RichText::new(blurb).color(p.muted));
                     ui.add_space(8.0);
                     ui.spacing_mut().item_spacing.y = 14.0;

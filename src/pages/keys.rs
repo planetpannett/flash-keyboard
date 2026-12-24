@@ -3,8 +3,11 @@
 use eframe::egui::{self, RichText, Ui};
 
 use super::keyboard::{self, Look};
+use std::sync::atomic::Ordering;
+
 use crate::app::{two, App};
 use crate::layout::LAYOUT;
+use crate::platform;
 use crate::theme::bold;
 use crate::widgets::*;
 
@@ -50,7 +53,7 @@ pub const MODS: [(&str, &str); 4] = [("ctrl", "Ctrl"), ("shift", "Shift"), ("alt
 /// Keys that can be sent: `(name in the keyboard code, label)`.
 pub fn sendable() -> Vec<(&'static str, String)> {
     let mut v: Vec<(&'static str, String)> = LAYOUT.iter().filter(|k| k.0 != "fn").map(|k| (k.0, key_label(k.0))).collect();
-    for (n, l) in [("insert", "Insert"), ("end", "End"), ("printscreen", "Print Screen"), ("scrolllock", "Scroll Lock"), ("pause", "Pause"), ("menu", "Menu"), ("numlock", "Num Lock"), ("f13", "F13"), ("f14", "F14"), ("f15", "F15"), ("f16", "F16")] {
+    for (n, l) in [("insert", "Insert"), ("end", "End"), ("printscreen", "Print Screen"), ("scrolllock", "Scroll Lock"), ("pause", "Pause"), ("menu", "Menu"), ("numlock", "Num Lock"), ("nonus\\", "\\ and | (UK)"), ("f13", "F13"), ("f14", "F14"), ("f15", "F15"), ("f16", "F16")] {
         v.push((n, l.into()));
     }
     v
@@ -79,6 +82,8 @@ pub fn key_label(name: &str) -> String {
         "insert" => "Insert",
         "pause" => "Pause",
         "menu" => "Menu",
+        "nonus\\" => "\\ and | (UK)",
+        "backslash" if crate::platform::windows_layout_is_uk() => "#",
         _ => "",
     };
     if !special.is_empty() {
@@ -124,6 +129,36 @@ pub fn describe(target: &str) -> String {
 }
 
 impl App {
+    /// UK or US, beside the page's title.
+    pub fn layout_switch(&mut self, ui: &mut Ui) {
+        let p = self.p;
+        let now = platform::windows_layout_is_uk();
+        for (uk, name) in [(false, "US"), (true, "UK")] {
+            let r = choice(ui, &p, name, now == uk).on_hover_text("Changes the keyboard layout Windows uses, for every keyboard on this PC");
+            if r.clicked() && now != uk && !self.switching.load(Ordering::Relaxed) {
+                self.core.say(format!("Changing Windows to the {name} layout…"), false);
+                let (core, busy, ctx) = (self.core.clone(), self.switching.clone(), ui.ctx().clone());
+                busy.store(true, Ordering::Relaxed);
+                std::thread::spawn(move || {
+                    match platform::set_windows_layout(uk) {
+                        Ok(()) => core.say(format!("Windows now types with the {name} layout."), false),
+                        Err(e) => core.say(e, true),
+                    }
+                    busy.store(false, Ordering::Relaxed);
+                    // Windows switches each window a moment later.
+                    for _ in 0..10 {
+                        ctx.request_repaint();
+                        std::thread::sleep(std::time::Duration::from_millis(200));
+                    }
+                });
+            }
+        }
+        if now {
+            muted(ui, &p, "Amber symbols differ from what's printed");
+        }
+        ui.label("Layout");
+    }
+
     pub fn keys_page(&mut self, ui: &mut Ui) {
         let p = self.p;
         let keys = self.core.cfg().keys.clone();
@@ -136,6 +171,7 @@ impl App {
             &p,
             |k, _, _, _| Look { light: None, selected: sel.as_deref() == Some(k), changed: map.contains_key(k), locked: locked(k) },
             false,
+            true,
         );
         if let Some(k) = hit {
             if locked(k) {

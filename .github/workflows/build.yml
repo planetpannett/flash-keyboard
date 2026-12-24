@@ -53,6 +53,15 @@ jobs:
           Start-Process "$dir\FlashKeyboard.exe" '/autostart on' -Wait
           $v = (Get-ItemProperty $run | Out-String); $v
           Check 'start with Windows on' ($v -match 'FlashKeyboard.exe')
+          $before = (Get-WinUserLanguageList).InputMethodTips -join ' '; "layouts: $before"
+          foreach ($want in @(@('uk', '00000809'), @('us', '00000409'), @('uk', '00000809'))) {
+            $p = Start-Process "$dir\FlashKeyboard.exe" "/layout $($want[0])" -Wait -PassThru
+            $tips = (Get-WinUserLanguageList).InputMethodTips; $now = (Get-WinDefaultInputMethodOverride).InputMethodTip
+            "note: exit $($p.ExitCode), layouts: $($tips -join ' '), in use: $now"
+            Check "Windows layout set to $($want[0])" ($now -like "*:$($want[1])")
+          }
+          Check 'layouts already there are kept' (-not ($before.Split(' ') | Where-Object { $_ -notin $tips }))
+          Check 'nothing added twice' (($tips | Select-Object -Unique).Count -eq $tips.Count)
           $a = Start-Process "$dir\FlashKeyboard.exe" '--demo cable' -PassThru
           Start-Sleep 8
           if ($a.HasExited) { "note: the window couldn't open here, exit code $($a.ExitCode)" } else { 'ok: the window opens' }
