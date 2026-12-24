@@ -34,7 +34,8 @@ pub fn draw(ui: &mut Ui, p: &Palette, look: impl Fn(&str, f32, f32, f32) -> Look
         ui.data_mut(|d| d.insert_temp(used_id(), all.height()));
         let o = Pos2::new(all.center().x - w / 2.0, all.top());
         let size = (u * 0.25).clamp(7.0, 15.0);
-        let uk = crate::platform::windows_layout_is_uk();
+        // Where it only matters which key is which, show what is printed on them (US).
+        let uk = mark && crate::platform::windows_layout_is_uk();
         for &(key, label, x, y, kw) in LAYOUT {
             let r = Rect::from_min_size(o + Vec2::new(x, y) * u, Vec2::new(kw * u - 4.0, u * 0.94 - 2.0));
             let k = look(key, x, y, kw);
@@ -70,6 +71,9 @@ pub fn draw(ui: &mut Ui, p: &Palette, look: impl Fn(&str, f32, f32, f32) -> Look
                 ui.painter().text(r.center(), Align2::CENTER_CENTER, label, f, text);
             }
             let over = drag && ui.input(|i| i.pointer.primary_down() && i.pointer.interact_pos().is_some_and(|q| r.contains(q)));
+            if let (true, Some((up, low))) = (uk && layout::symbols(key, true) != layout::symbols(key, false), layout::symbols(key, false)) {
+                resp.clone().on_hover_text(format!("Printed on the key: {up} and {low}"));
+            }
             if resp.clicked() || (over && ui.ui_contains_pointer()) {
                 hit = Some(key);
             }
