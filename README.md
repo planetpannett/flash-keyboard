@@ -37,6 +37,9 @@ That leaves UK without a key for `#` and `~`, so you can put them on another key
 Record key presses, or add text, pauses and mouse clicks yourself. Play a macro once, a set number of times, while held, or
 until pressed again. Text works with UK and US keyboard layouts.
 
+Or start from a **template**: open an app or website, type some text, repeat a key, take a screenshot, lock the PC and more.
+Fill in the blank, choose a key, and it's ready to send.
+
 ![Macros page](docs/screenshots/macros.png)
 
 ### Screen

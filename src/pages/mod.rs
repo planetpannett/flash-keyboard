@@ -8,6 +8,7 @@ pub mod macros;
 pub mod profiles;
 pub mod screen;
 pub mod settings;
+pub mod templates;
 
 use ak820::Rgb;
 use eframe::egui::{self, Rounding, Sense, Stroke, Ui, Vec2};

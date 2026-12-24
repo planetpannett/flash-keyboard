@@ -294,6 +294,35 @@ mod win {
             .add_filter("Pictures and GIFs", &["gif", "png", "jpg", "jpeg", "bmp", "webp"])
             .pick_file()
     }
+    /// What to type in the Run box to open an app the user picks: its short name if Windows
+    /// knows it by that (chrome, excel), otherwise its whole location.
+    pub fn pick_app() -> Option<String> {
+        let start = std::env::var("ProgramData").map(|d| format!(r"{d}\Microsoft\Windows\Start Menu\Programs")).unwrap_or_default();
+        let f = rfd::FileDialog::new().set_title("Choose an app").set_directory(start).add_filter("Apps", &["exe", "lnk"]).pick_file()?;
+        let path = f.to_string_lossy().into_owned();
+        let file = f.file_name()?.to_string_lossy().into_owned();
+        Some(if app_path(&file).is_some_and(|p| p.eq_ignore_ascii_case(&path)) { file.trim_end_matches(".exe").to_string() } else { path })
+    }
+
+    /// Where Windows looks for an app typed by name.
+    fn app_path(file: &str) -> Option<String> {
+        #[link(name = "advapi32")]
+        extern "system" {
+            fn RegGetValueW(root: isize, key: *const u16, name: *const u16, flags: u32, kind: *mut u32, data: *mut u16, size: *mut u32) -> i32;
+        }
+        let key = wide(&format!(r"Software\Microsoft\Windows\CurrentVersion\App Paths\{file}"));
+        // HKEY_CURRENT_USER, then HKEY_LOCAL_MACHINE.
+        [0x8000_0001u32, 0x8000_0002].into_iter().find_map(|root| {
+            let mut buf = [0u16; 1024];
+            let mut size = std::mem::size_of_val(&buf) as u32;
+            // SAFETY: NUL-terminated names, and a buffer whose size in bytes is passed along.
+            // 2 = text values only; Windows ends the text with a NUL.
+            let r = unsafe { RegGetValueW(root as i32 as isize, key.as_ptr(), std::ptr::null(), 2, std::ptr::null_mut(), buf.as_mut_ptr(), &mut size) };
+            let end = buf.iter().position(|c| *c == 0)?;
+            (r == 0 && end > 0).then(|| String::from_utf16_lossy(&buf[..end]).trim_matches('"').to_string())
+        })
+    }
+
     pub fn pick_import() -> Option<std::path::PathBuf> {
         rfd::FileDialog::new().set_title("Import profiles").add_filter("Flash Keyboard profiles", &["flashkeyboard"]).pick_file()
     }
@@ -337,6 +366,9 @@ mod other {
         true
     }
     pub fn pick_picture() -> Option<PathBuf> {
+        None
+    }
+    pub fn pick_app() -> Option<String> {
         None
     }
     pub fn pick_import() -> Option<PathBuf> {

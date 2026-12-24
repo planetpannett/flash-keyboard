@@ -4,6 +4,7 @@ use ak820::macros::{MacroDef, MacroMode, Step, REPEAT_MAX};
 use eframe::egui::{self, RichText, Ui, Vec2};
 
 use super::keys::{describe, shortcut_edit};
+use super::templates::{space_used, TemplateForm};
 use crate::app::{split, App};
 use crate::store::TextChoice;
 use crate::theme::bold;
@@ -15,6 +16,7 @@ pub struct MacrosPage {
     /// The name while it is being typed, and which macro it belongs to.
     name: Option<(String, String)>,
     pub recording: bool,
+    pub form: TemplateForm,
 }
 
 enum Edit {
@@ -39,17 +41,23 @@ impl App {
             edits.extend(recorded(ui).into_iter().map(Edit::Add));
         }
         let mut delete = false;
+        let under = self.macros.form.height + 14.0;
+        let used = {
+            let c = self.core.cfg();
+            space_used(&c.keys, c.text.layout())
+        };
         split(
             ui,
             self,
             0.26,
             |app, ui| {
                 card(ui, &p, |ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
                     heading(ui, "Your macros");
                     if macros.is_empty() {
-                        muted(ui, &p, "None yet. Press New macro to make one.");
+                        muted(ui, &p, "None yet. Press New macro, or use a template below.");
                     }
-                    let h = app.list_height(ui, 110.0);
+                    let h = app.list_height(ui, 120.0 + under);
                     egui::ScrollArea::vertical().id_salt("macros").max_height(h).show(ui, |ui| {
                         for n in macros.keys() {
                             let w = ui.available_width();
@@ -65,12 +73,18 @@ impl App {
                         app.core.edit(|c| c.keys.macros.insert(n.clone(), MacroDef { steps: vec![], mode: MacroMode::Once, count: 2 }));
                         app.macros.selected = Some(n);
                     }
-                    muted(ui, &p, "To play a macro, choose a key on the Keys page and set it to Play a macro.");
+                    muted(ui, &p, format!("Space used on the keyboard: {:.0}%", used * 100.0)).on_hover_text("Macros share a small amount of space. Only ones that are on a key count.");
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0), egui::Sense::hover());
+                    ui.painter().rect_filled(r, egui::Rounding::same(3.0), p.field);
+                    let mut full = r;
+                    full.set_width(r.width() * used.min(1.0));
+                    ui.painter().rect_filled(full, egui::Rounding::same(3.0), if used > 0.9 { p.bad } else { p.accent });
                 });
             },
             |app, ui| {
                 let Some((name, m)) = sel.as_ref().and_then(|s| macros.get(s).map(|m| (s.clone(), m.clone()))) else { return };
                 card(ui, &p, |ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
                     ui.horizontal(|ui| {
                         let mut text = match &app.macros.name {
                             Some((of, t)) if *of == name => t.clone(),
@@ -88,7 +102,7 @@ impl App {
                             delete = true;
                         }
                     });
-                    let h = app.list_height(ui, 210.0);
+                    let h = app.list_height(ui, 120.0 + under);
                     egui::ScrollArea::vertical().id_salt("steps").max_height(h).stick_to_bottom(app.macros.recording).show(ui, |ui| {
                         for (i, s) in m.steps.iter().enumerate() {
                             step_row(ui, &p, i, s, &mut edits);
@@ -118,7 +132,9 @@ impl App {
                         ui.label(RichText::new("Recording. Press the keys you want, then Stop recording. Windows-key shortcuts, and Ctrl + V at times, can't be recorded; use Add keys for those.").color(p.accent_text));
                     }
                     ui.separator();
-                    row(ui, "Plays", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(36.0);
+                        ui.label("Plays");
                         let mut mode = m.mode;
                         let items = [
                             (MacroMode::Once, "Once"),
@@ -127,24 +143,23 @@ impl App {
                             (MacroMode::Hold, "While held"),
                             (MacroMode::Step, "One step per press"),
                         ];
-                        if combo(ui, "plays", 200.0, &mut mode, &items) {
+                        if combo(ui, "plays", 160.0, &mut mode, &items) {
                             edits.push(Edit::Mode(mode, m.count.max(1)));
                         }
-                    });
-                    if m.mode == MacroMode::Repeat {
-                        row(ui, "Times", |ui| {
+                        if m.mode == MacroMode::Repeat {
                             let mut n = m.count.max(1);
-                            if ui.add(egui::DragValue::new(&mut n).range(1..=REPEAT_MAX)).changed() {
+                            if ui.add(egui::DragValue::new(&mut n).range(1..=REPEAT_MAX).suffix(" times")).changed() {
                                 edits.push(Edit::Mode(m.mode, n));
                             }
-                        });
-                    }
-                    row(ui, "Text is typed for", |ui| {
-                        let mut t = app.core.cfg().text;
-                        let win = if crate::platform::windows_layout_is_uk() { "Match Windows (UK)" } else { "Match Windows (US)" };
-                        if combo(ui, "layout", 200.0, &mut t, &[(TextChoice::Windows, win), (TextChoice::Uk, "English (UK)"), (TextChoice::Us, "English (US)")]) {
-                            app.core.edit(|c| c.text = t);
                         }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let mut t = app.core.cfg().text;
+                            let win = if crate::platform::windows_layout_is_uk() { "Match Windows (UK)" } else { "Match Windows (US)" };
+                            if combo(ui, "layout", 160.0, &mut t, &[(TextChoice::Windows, win), (TextChoice::Uk, "English (UK)"), (TextChoice::Us, "English (US)")]) {
+                                app.core.edit(|c| c.text = t);
+                            }
+                            ui.label("Types for");
+                        });
                     });
                     let layout = app.core.cfg().text.layout();
                     if let Err(e) = ak820::macros::events_for(&m.steps, layout) {
@@ -153,6 +168,7 @@ impl App {
                 });
             },
         );
+        self.template_card(ui);
         if delete {
             if let Some(n) = &sel {
                 self.core.edit(|c| {

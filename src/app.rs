@@ -206,7 +206,7 @@ impl App {
     /// Height left in the window below this point, keeping `below` free, for lists that scroll
     /// inside their card so the page itself doesn't.
     pub fn list_height(&self, ui: &Ui, below: f32) -> f32 {
-        (self.view.bottom() - 34.0 - ui.cursor().top() - below).max(110.0)
+        (self.view.bottom() - 34.0 - ui.cursor().top() - below).max(96.0)
     }
 
     pub fn check_updates(&mut self, ctx: &egui::Context) {
@@ -505,6 +505,7 @@ impl App {
         } else if !edit {
             self.editor = None;
         }
+        self.macros.form.open = (page == Page::Macros).then_some(crate::pages::templates::Template::App);
         if page == Page::Keys && self.keys.selected.is_none() {
             self.keys.selected = Some("pgdn".into());
         }

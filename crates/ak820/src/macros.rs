@@ -12,7 +12,7 @@ use crate::Error;
 
 pub const MAX_MACROS: usize = 100;
 pub const BLOCK_MAX: usize = 0xE00;
-const DATA_START: usize = 400;
+pub const DATA_START: usize = 400;
 /// Default press length and pause after every action; the official driver puts ≥ 10 ms.
 pub const DEFAULT_HOLD_MS: u16 = 15;
 /// Most repetitions the keyboard counts by itself. The AK820 reads 254 and 255 as
