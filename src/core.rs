@@ -117,7 +117,7 @@ impl Core {
             }
         });
         let c = core.clone();
-        std::thread::spawn(move || Worker { core: c, last_lights: None, clock_done: false, connected: Instant::now(), sleep_retry: None }.run(rx));
+        std::thread::spawn(move || Worker { core: c, last_lights: None, clock_done: false, connected: Instant::now(), backup: Conn::None, searched: None, sleep_retry: None }.run(rx));
         core
     }
 
@@ -259,6 +259,9 @@ struct Worker {
     last_lights: Option<Instant>,
     clock_done: bool,
     connected: Instant,
+    /// What the slower search last found, and when, for when Windows' list has no keyboard.
+    backup: Conn,
+    searched: Option<Instant>,
     /// Don't try the sleep timer again before this.
     sleep_retry: Option<Instant>,
 }
@@ -305,15 +308,20 @@ impl Worker {
     fn probe(&mut self) {
         let conn = match &self.core.0.demo {
             Some(c) => c.clone(),
-            None => match crate::platform::devices() {
-                Some(d) => seen(&d),
-                None => match Keyboard::open() {
-                    Ok(k) if k.connection() == Connection::Wired => Conn::Cable,
-                    Ok(_) => Conn::Dongle,
-                    Err(Error::NotFound(m)) if m.contains("Bluetooth") => Conn::Bluetooth,
-                    Err(Error::NotFound(_)) => Conn::None,
-                    Err(_) => Conn::Error("The keyboard is in use by another program.".into()),
-                },
+            None => match crate::platform::devices().map(|d| seen(&d)) {
+                Some(c) if c != Conn::None => {
+                    self.backup = Conn::None;
+                    c
+                }
+                // Not in the list: make sure, now and then, by opening devices.
+                listed => {
+                    let every = Duration::from_secs(if listed.is_some() { 10 } else { 0 });
+                    if self.searched.is_none_or(|t| t.elapsed() >= every) {
+                        self.searched = Some(Instant::now());
+                        self.backup = search();
+                    }
+                    self.backup.clone()
+                }
             },
         };
         let ready = conn.ready();
@@ -621,6 +629,17 @@ impl Worker {
             self.core.edit(|c| c.secs_per_block = rate);
         }
         Ok(())
+    }
+}
+
+/// Look for the keyboard by opening devices. Slower, and asks each one for its name.
+fn search() -> Conn {
+    match Keyboard::open() {
+        Ok(k) if k.connection() == Connection::Wired => Conn::Cable,
+        Ok(_) => Conn::Dongle,
+        Err(Error::NotFound(m)) if m.contains("Bluetooth") => Conn::Bluetooth,
+        Err(Error::NotFound(_)) => Conn::None,
+        Err(_) => Conn::Error("The keyboard is in use by another program.".into()),
     }
 }
 
