@@ -114,7 +114,13 @@ fn open_error(e: hidapi::HidError) -> Error {
 impl Keyboard {
     /// Open the keyboard: USB cable first (AK820 Pro or AK820), then the 2.4 GHz receiver.
     pub fn open() -> Result<Keyboard> {
-        let api = HidApi::new()?;
+        // Only look at devices from the keyboard's makers: opening every mouse and headset on
+        // the PC as well is slow and can disturb them.
+        #[allow(deprecated)] // The advice is for libraries shared between programs.
+        let mut api = HidApi::new_without_enumerate()?;
+        for vid in [p::VID, p::EVISION_VID] {
+            api.add_devices(vid, 0)?;
+        }
         let debug = std::env::var_os("AK820_DEBUG").is_some();
         if let Some(info) = find(&api, p::VID, p::WIRED_PIDS, p::CONFIG_USAGE_PAGE, None, p::CONFIG_INTERFACE) {
             let pid = info.product_id();

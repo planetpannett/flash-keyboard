@@ -96,9 +96,10 @@ mod win {
         }
     }
 
-    /// A number that changes when a USB or Bluetooth input device comes or goes. Asks Windows for
-    /// the list it already has, without opening anything.
-    pub fn devices() -> Option<u64> {
+    /// Maker and product numbers of every keyboard, mouse and similar device. Reads the list
+    /// Windows already has: nothing is opened and nothing is sent to any device, so it can't
+    /// hold up typing.
+    pub fn devices() -> Option<Vec<(u16, u16)>> {
         #[repr(C)]
         #[derive(Clone, Copy)]
         struct RawDevice {
@@ -108,10 +109,13 @@ mod win {
         #[link(name = "user32")]
         extern "system" {
             fn GetRawInputDeviceList(list: *mut RawDevice, n: *mut u32, size: u32) -> u32;
+            fn GetRawInputDeviceInfoW(h: *mut c_void, what: u32, data: *mut u16, len: *mut u32) -> u32;
         }
+        const NAME: u32 = 0x2000_0007;
         let size = std::mem::size_of::<RawDevice>() as u32;
         let mut n = 0u32;
         // SAFETY: the first call only asks how many there are; the second gets a list that long.
+        // Names are read into a buffer whose length is passed along.
         unsafe {
             if GetRawInputDeviceList(std::ptr::null_mut(), &mut n, size) != 0 {
                 return None;
@@ -123,8 +127,14 @@ mod win {
             if got == u32::MAX {
                 return None;
             }
-            // Each device gets a new handle when it is plugged in. The order doesn't matter.
-            Some(list[..got as usize].iter().fold(got as u64, |sum, d| sum.wrapping_add((d.handle as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))))
+            let mut name = [0u16; 512];
+            let ids = list[..got as usize].iter().filter_map(|d| {
+                let mut len = name.len() as u32;
+                let k = GetRawInputDeviceInfoW(d.handle, NAME, name.as_mut_ptr(), &mut len);
+                let k = if k == u32::MAX { 0 } else { (k as usize).min(name.len()) };
+                super::device_ids(&String::from_utf16_lossy(&name[..k]))
+            });
+            Some(ids.collect())
         }
     }
 
@@ -305,7 +315,7 @@ mod other {
     pub fn idle_secs() -> u32 {
         0
     }
-    pub fn devices() -> Option<u64> {
+    pub fn devices() -> Option<Vec<(u16, u16)>> {
         None
     }
     pub fn app_window_visible() -> bool {
@@ -342,6 +352,19 @@ pub use other::*;
 
 pub const WINDOW_TITLE: &str = "Flash Keyboard";
 
+/// The numbers in a device name such as `HID#VID_0C45&PID_8009&MI_00#...` (USB) or
+/// `HID#{...}_Dev_VID&020c45_PID&8009_REV...` (Bluetooth).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn device_ids(name: &str) -> Option<(u16, u16)> {
+    let name = name.to_ascii_uppercase();
+    let number = |tag: &str| {
+        let rest = name.split_once(tag)?.1.get(1..)?;
+        let hex: String = rest.chars().take_while(char::is_ascii_hexdigit).collect();
+        u16::from_str_radix(hex.get(hex.len().checked_sub(4)?..)?, 16).ok()
+    };
+    Some((number("VID")?, number("PID")?))
+}
+
 /// UK (0809) and Irish (1809) layouts put the symbols in the same places. The top half of a
 /// handle is the layout; the bottom half is the language, used for the odd ones (Fxxx).
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -375,6 +398,16 @@ fn is_ajazz(exe: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn device_names() {
+        assert_eq!(super::device_ids(r"\\?\HID#VID_0C45&PID_8009&MI_00#8&1a2b&0&0000#{884b96c3}"), Some((0x0C45, 0x8009)));
+        assert_eq!(super::device_ids(r"\\?\HID#VID_0c45&PID_fdfd&MI_03&Col01#8&1#{4d1e55b2}"), Some((0x0C45, 0xFDFD)));
+        assert_eq!(super::device_ids(r"\\?\HID#{00001812-0000-1000-8000-00805f9b34fb}_Dev_VID&020c45_PID&8009_REV&0100#x"), Some((0x0C45, 0x8009)));
+        for odd in ["", r"\\?\ROOT#RDP_KBD#0000", "VID", "VID_12&PID_3", "VID_ZZZZ&PID_0001"] {
+            assert_eq!(super::device_ids(odd), None, "{odd}");
+        }
+    }
+
     #[test]
     fn layout_handles() {
         assert!(super::handle_is_uk(0x0809_0809));

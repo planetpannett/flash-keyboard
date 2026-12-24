@@ -117,7 +117,7 @@ impl Core {
             }
         });
         let c = core.clone();
-        std::thread::spawn(move || Worker { core: c, last_lights: None, clock_done: false, sleep_retry: None }.run(rx));
+        std::thread::spawn(move || Worker { core: c, last_lights: None, clock_done: false, connected: Instant::now(), sleep_retry: None }.run(rx));
         core
     }
 
@@ -258,6 +258,7 @@ struct Worker {
     /// When lighting was last sent, so dragging a slider makes one undo step.
     last_lights: Option<Instant>,
     clock_done: bool,
+    connected: Instant,
     /// Don't try the sleep timer again before this.
     sleep_retry: Option<Instant>,
 }
@@ -268,21 +269,10 @@ const SAME_CHANGE: Duration = Duration::from_secs(3);
 impl Worker {
     fn run(mut self, rx: Receiver<Job>) {
         let mut ajazz_at: Option<Instant> = None;
-        // Opening every USB device to look for the keyboard is slow work, so it is only done when
-        // the list of devices has changed, or now and then to be sure.
-        let mut devices = None;
-        let mut changed = Instant::now();
         let mut probed: Option<Instant> = None;
         loop {
-            let now = crate::platform::devices();
-            if now != devices {
-                devices = now;
-                changed = Instant::now();
-            }
-            // Something just plugged in can take a few seconds to get ready.
-            let new = changed.elapsed() < Duration::from_secs(10);
-            let wait = if self.core.live_mut().conn.ready() { 60 } else { 10 };
-            if now.is_none() || new || probed.is_none_or(|t| t.elapsed() > Duration::from_secs(wait)) {
+            // On Windows this is a glance at a list. Elsewhere it opens devices: do it less often.
+            if cfg!(windows) || probed.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
                 probed = Some(Instant::now());
                 self.probe();
             }
@@ -297,7 +287,7 @@ impl Worker {
                     (self.core.0.repaint)();
                 }
             }
-            match rx.recv_timeout(Duration::from_millis(1500)) {
+            match rx.recv_timeout(Duration::from_millis(500)) {
                 Ok(first) => {
                     let mut jobs = vec![first];
                     jobs.extend(rx.try_iter());
@@ -315,12 +305,15 @@ impl Worker {
     fn probe(&mut self) {
         let conn = match &self.core.0.demo {
             Some(c) => c.clone(),
-            None => match Keyboard::open() {
-                Ok(k) if k.connection() == Connection::Wired => Conn::Cable,
-                Ok(_) => Conn::Dongle,
-                Err(Error::NotFound(m)) if m.contains("Bluetooth") => Conn::Bluetooth,
-                Err(Error::NotFound(_)) => Conn::None,
-                Err(_) => Conn::Error("The keyboard is in use by another program.".into()),
+            None => match crate::platform::devices() {
+                Some(d) => seen(&d),
+                None => match Keyboard::open() {
+                    Ok(k) if k.connection() == Connection::Wired => Conn::Cable,
+                    Ok(_) => Conn::Dongle,
+                    Err(Error::NotFound(m)) if m.contains("Bluetooth") => Conn::Bluetooth,
+                    Err(Error::NotFound(_)) => Conn::None,
+                    Err(_) => Conn::Error("The keyboard is in use by another program.".into()),
+                },
             },
         };
         let ready = conn.ready();
@@ -334,7 +327,11 @@ impl Worker {
             self.core.note_change();
             (self.core.0.repaint)();
         }
-        if ready && !self.clock_done {
+        if changed {
+            self.connected = Instant::now();
+        }
+        // Leave the keyboard alone for its first few seconds, so it never gets in the way of typing.
+        if ready && !self.clock_done && self.connected.elapsed() > Duration::from_secs(5) {
             self.clock_done = true;
             if self.core.cfg().clock_on_start {
                 self.execute(Job::Clock);
@@ -627,6 +624,21 @@ impl Worker {
     }
 }
 
+/// How the keyboard is connected, from the devices Windows lists.
+fn seen(devices: &[(u16, u16)]) -> Conn {
+    use ak820::protocol as p;
+    let has = |v: u16, ids: &[u16]| devices.iter().any(|d| d.0 == v && ids.contains(&d.1));
+    if has(p::VID, p::WIRED_PIDS) || has(p::EVISION_VID, &[p::AK820_PID]) {
+        Conn::Cable
+    } else if has(p::VID, &[p::RECEIVER_PID]) {
+        Conn::Dongle
+    } else if has(p::VID, &[p::BLUETOOTH_PID]) {
+        Conn::Bluetooth
+    } else {
+        Conn::None
+    }
+}
+
 /// What to do with the keyboard's own timer: `Some(true)` = shorten it, `Some(false)` = put it back.
 fn sleep_step(minutes: Option<u8>, idle: u32, short: bool) -> Option<bool> {
     let due = minutes.is_some_and(|m| idle >= (m.max(2) as u32 - 1) * 60);
@@ -812,6 +824,16 @@ mod tests {
     }
 
     #[test]
+    fn connection_from_the_device_list() {
+        let (mouse, cable, dongle) = ((0x046D, 0xC547), (0x0C45, 0x8009), (0x0C45, 0xFDFD));
+        assert_eq!(seen(&[mouse]), Conn::None);
+        assert_eq!(seen(&[mouse, dongle]), Conn::Dongle);
+        assert_eq!(seen(&[dongle, mouse, cable]), Conn::Cable, "the cable wins");
+        assert_eq!(seen(&[(0x0C45, ak820::protocol::BLUETOOTH_PID)]), Conn::Bluetooth);
+        assert_eq!(seen(&[(0x1234, 0x8009)]), Conn::None, "another maker");
+    }
+
+    #[test]
     fn settings_are_written_soon_and_only_once() {
         let c = demo("flush", Conn::Dongle);
         for i in 0..50 {
@@ -916,7 +938,7 @@ mod bench {
         for _ in 0..2000 {
             std::hint::black_box(crate::platform::devices());
         }
-        println!("BENCH asking Windows if devices changed: {:.4} ms each, answer {:?}", t.elapsed().as_secs_f64() * 1e3 / 2000.0, crate::platform::devices().is_some());
+        println!("BENCH asking Windows if devices changed: {:.4} ms each, answer {:?}", t.elapsed().as_secs_f64() * 1e3 / 2000.0, crate::platform::devices());
         assert_eq!(crate::platform::devices(), crate::platform::devices(), "steady while nothing changes");
     }
 }
