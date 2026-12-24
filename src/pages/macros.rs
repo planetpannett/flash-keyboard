@@ -42,7 +42,7 @@ impl App {
         split(
             ui,
             self,
-            0.32,
+            0.26,
             |app, ui| {
                 card(ui, &p, |ui| {
                     heading(ui, "Your macros");

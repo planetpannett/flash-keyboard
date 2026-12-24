@@ -312,7 +312,7 @@ impl App {
 /// Pick one key from a list.
 pub fn key_combo(ui: &mut Ui, id: &str, now: &str) -> Option<String> {
     let mut out = None;
-    eframe::egui::ComboBox::from_id_salt(id).width(124.0).selected_text(target_label(now)).show_ui(ui, |ui| {
+    eframe::egui::ComboBox::from_id_salt(id).width(112.0).selected_text(target_label(now)).show_ui(ui, |ui| {
         for (n, l) in sendable() {
             let mut v = now.to_string();
             menu_item(ui, &mut v, n.to_string(), &l);
