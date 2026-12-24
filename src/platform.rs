@@ -28,6 +28,8 @@ mod win {
         fn Process32FirstW(h: *mut c_void, e: *mut ProcessEntry) -> i32;
         fn Process32NextW(h: *mut c_void, e: *mut ProcessEntry) -> i32;
         fn CloseHandle(h: *mut c_void) -> i32;
+        fn LoadLibraryW(name: *const u16) -> *mut c_void;
+        fn GetProcAddress(dll: *mut c_void, name: *const u8) -> *mut c_void;
     }
     #[link(name = "user32")]
     extern "system" {
@@ -35,6 +37,7 @@ mod win {
         fn GetKeyboardLayoutList(n: i32, list: *mut usize) -> i32;
         fn GetForegroundWindow() -> *mut c_void;
         fn GetWindowThreadProcessId(h: *mut c_void, pid: *mut u32) -> u32;
+        fn LoadKeyboardLayoutW(id: *const u16, flags: u32) -> usize;
         fn PostMessageW(h: *mut c_void, msg: u32, w: usize, l: isize) -> i32;
         fn FindWindowW(class: *const u16, title: *const u16) -> *mut c_void;
         fn ShowWindow(h: *mut c_void, cmd: i32) -> i32;
@@ -109,31 +112,72 @@ mod win {
         super::handle_is_uk(id)
     }
 
+    fn layouts() -> Vec<usize> {
+        let mut list = [0usize; 64];
+        // SAFETY: the list is as long as it says it is.
+        let n = unsafe { GetKeyboardLayoutList(64, list.as_mut_ptr()) }.clamp(0, 64) as usize;
+        list[..n].to_vec()
+    }
+
+    /// `InstallLayoutOrTip` or `SetDefaultLayoutOrTip` from input.dll, Windows' own functions
+    /// for adding a keyboard layout and making it the default.
+    fn input_dll(function: &std::ffi::CStr, tip: &str) -> bool {
+        // SAFETY: both functions take a NUL-terminated wide string and flags, and return a BOOL.
+        unsafe {
+            let dll = LoadLibraryW(wide("input.dll").as_ptr());
+            if dll.is_null() {
+                return false;
+            }
+            let f = GetProcAddress(dll, function.as_ptr().cast());
+            if f.is_null() {
+                return false;
+            }
+            let f: extern "system" fn(*const u16, u32) -> i32 = std::mem::transmute(f);
+            f(wide(tip).as_ptr(), 0) != 0
+        }
+    }
+
     /// Make Windows type with the UK or US layout, adding it if it isn't installed.
     /// Other layouts are left alone, so it can be changed back in Windows too.
     pub fn set_windows_layout(uk: bool) -> Result<(), String> {
-        let want = if uk { "00000809" } else { "00000409" };
-        let out = run_powershell(&super::LAYOUT_SCRIPT.replace("WANT", want));
-        let tip = out.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string();
-        let part = |s: &str| usize::from_str_radix(s, 16).ok();
-        let Some((lang, layout)) = tip.split_once(':').and_then(|(a, b)| Some((part(a)?, part(b)?))) else {
-            return Err("Windows wouldn't change the keyboard layout. You can change it in Windows Settings, under Language.".into());
-        };
-        let wanted = (layout & 0xFFFF) << 16 | lang & 0xFFFF;
+        let id: usize = if uk { 0x0809 } else { 0x0409 };
+        let find = || layouts().into_iter().find(|h| h >> 16 & 0xFFFF == id);
+        let mut tried = Vec::new();
+        let have = find();
+        // Add it under the language already in use, so Windows itself stays in that language.
+        // SAFETY: no pointers involved.
+        let lang = have.unwrap_or_else(|| unsafe { GetKeyboardLayout(0) }) & 0xFFFF;
+        let tip = format!("{lang:04x}:{id:08x}");
+        if have.is_none() && !input_dll(c"InstallLayoutOrTip", &tip) {
+            tried.push("add".to_string());
+        }
+        if !input_dll(c"SetDefaultLayoutOrTip", &tip) {
+            tried.push("default".to_string());
+        }
+        if !tried.is_empty() {
+            // The other way in: Windows' language commands.
+            let (_, e) = powershell(&super::LAYOUT_SCRIPT.replace("TIP", &tip));
+            if e.is_empty() {
+                tried.clear();
+            } else {
+                tried.push(e);
+            }
+        }
         // A layout that was just added takes a moment to load.
-        for _ in 0..25 {
-            let mut list = [0usize; 64];
-            // SAFETY: the list is as long as it says it is.
-            let n = unsafe { GetKeyboardLayoutList(64, list.as_mut_ptr()) }.clamp(0, 64) as usize;
-            if let Some(h) = list[..n].iter().find(|h| **h & 0xFFFF_FFFF == wanted) {
+        for n in 0..20 {
+            if let Some(h) = find() {
                 // Ask every open window to switch (WM_INPUTLANGCHANGEREQUEST).
                 // SAFETY: a broadcast message carrying a valid layout handle.
-                unsafe { PostMessageW(0xFFFF as *mut c_void, 0x0050, 0, *h as isize) };
-                return Ok(());
+                unsafe { PostMessageW(0xFFFF as *mut c_void, 0x0050, 0, h as isize) };
+                return if tried.is_empty() { Ok(()) } else { Err(format!("Changed for now, but Windows may go back after a restart. Reason: {}", tried.join(", "))) };
+            }
+            if n == 10 {
+                // SAFETY: a NUL-terminated layout id; loads it for this sign-in.
+                unsafe { LoadKeyboardLayoutW(wide(&format!("{id:08x}")).as_ptr(), 0x80) };
             }
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
-        Err("Windows has the new layout, but isn't using it yet. Sign out of Windows and back in.".into())
+        Err(format!("Windows wouldn't change the layout to {tip}. Reason: {}", if tried.is_empty() { "it didn't load".into() } else { tried.join(", ") }))
     }
 
     pub fn show_app_window(show: bool) {
@@ -169,16 +213,31 @@ mod win {
     }
 
     pub fn run_powershell(script: &str) -> String {
+        powershell(script).0
+    }
+
+    /// Runs hidden. Returns what it printed and, if it failed, the reason in one line.
+    fn powershell(script: &str) -> (String, String) {
         let utf16: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
-        Command::new("powershell.exe")
+        let out = Command::new("powershell.exe")
             .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand"])
             .arg(crate::store::base64(&utf16))
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .creation_flags(NO_WINDOW)
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-            .unwrap_or_default()
+            .output();
+        match out {
+            Ok(o) => {
+                let text = String::from_utf8_lossy(&o.stdout).into_owned();
+                let e = if o.status.success() {
+                    String::new()
+                } else {
+                    text.lines().find_map(|l| l.strip_prefix("ERROR ")).unwrap_or("PowerShell stopped").trim().to_string()
+                };
+                (text, e)
+            }
+            Err(e) => (String::new(), format!("PowerShell didn't start: {e}")),
+        }
     }
 
     pub fn pick_picture() -> Option<std::path::PathBuf> {
@@ -248,23 +307,19 @@ fn handle_is_uk(h: usize) -> bool {
     id == 0x0809 || id == 0x1809
 }
 
-/// Finds a WANT layout among the user's languages, or adds it to the first one, then makes it
-/// the default. Prints its id, such as 0809:00000409 (US keyboard, British English).
+/// Adds the TIP layout (such as 0809:00000409, a US keyboard in British English) to the user's
+/// first language unless it's there, and makes it the default.
 #[cfg_attr(not(windows), allow(dead_code))]
 const LAYOUT_SCRIPT: &str = r#"
 $ErrorActionPreference = 'Stop'
-$list = Get-WinUserLanguageList
-$tip = $null
-foreach ($l in $list) { foreach ($t in $l.InputMethodTips) { if (-not $tip -and $t -match '^[0-9A-Fa-f]{4}:WANT$') { $tip = $t } } }
-if (-not $tip) {
-  $old = $list[0].InputMethodTips | Where-Object { $_ -match '^[0-9A-Fa-f]{4}:[0-9A-Fa-f]{8}$' } | Select-Object -First 1
-  $lang = if ($old) { $old.Split(':')[0] } else { '0809' }
-  $tip = $lang + ':WANT'
-  $list[0].InputMethodTips.Add($tip)
-  Set-WinUserLanguageList $list -Force
-}
-Set-WinDefaultInputMethodOverride -InputTip $tip
-$tip
+try {
+  $list = Get-WinUserLanguageList
+  if (-not ($list.InputMethodTips -contains 'TIP')) {
+    $list[0].InputMethodTips.Add('TIP')
+    Set-WinUserLanguageList $list -Force
+  }
+  Set-WinDefaultInputMethodOverride -InputTip 'TIP'
+} catch { "ERROR $($_.Exception.Message -replace '\s+', ' ')"; exit 1 }
 "#;
 
 /// Ajazz's software runs as DeviceDriver.exe; the installer names its folder after the keyboard.

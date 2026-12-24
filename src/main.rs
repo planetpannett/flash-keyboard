@@ -52,6 +52,9 @@ fn main() {
     }
     if let Some(v) = value("layout") {
         let ok = platform::set_windows_layout(v.eq_ignore_ascii_case("uk"));
+        if let Err(e) = &ok {
+            println!("{e}");
+        }
         std::process::exit(if ok.is_ok() { 0 } else { 1 });
     }
     let icon = egui::IconData { rgba: include_bytes!("../assets/icon_64.rgba").to_vec(), width: 64, height: 64 };
