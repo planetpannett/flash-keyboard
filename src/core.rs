@@ -576,7 +576,7 @@ mod tests {
     fn demo(name: &str, conn: Conn) -> Core {
         let st = temp_store(name);
         let c = full_config(&st);
-        st.save(&Config { undo: vec![], pending: None, on_keyboard: OnKeyboard::default(), ..c }).unwrap();
+        st.save(&Config { undo: vec![], pending: None, on_keyboard: OnKeyboard::default(), text: TextChoice::Uk, ..c }).unwrap();
         Core::start(st, Some(conn), Arc::new(|| {}))
     }
 

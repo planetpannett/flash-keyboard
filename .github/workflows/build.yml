@@ -36,6 +36,34 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/release/FlashKeyboard-Setup.exe "dist/FlashKeyboard-Setup-$version.exe"
 
+      - name: Try the setup wizard
+        shell: pwsh
+        run: |
+          $setup = (Get-Item dist/*.exe).FullName
+          $dir = "$env:LOCALAPPDATA\Programs\Flash Keyboard"
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\FlashKeyboard'
+          $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          $links = "$([Environment]::GetFolderPath('Desktop'))\Flash Keyboard.lnk", "$([Environment]::GetFolderPath('Programs'))\Flash Keyboard.lnk"
+          function Check($name, $ok) { if ($ok) { "ok: $name" } else { throw "FAILED: $name" } }
+          $p = Start-Process $setup '/silent' -Wait -PassThru
+          Check 'setup finished' ($p.ExitCode -eq 0)
+          Check 'app copied' (Test-Path "$dir\FlashKeyboard.exe")
+          Check 'listed in Apps' ((Get-ItemProperty $key).DisplayName -eq 'Flash Keyboard')
+          Check 'shortcuts' ((Test-Path $links[0]) -and (Test-Path $links[1]))
+          Start-Process "$dir\FlashKeyboard.exe" '/autostart on' -Wait
+          $v = (Get-ItemProperty $run | Out-String); $v
+          Check 'start with Windows on' ($v -match 'FlashKeyboard.exe')
+          $a = Start-Process "$dir\FlashKeyboard.exe" '--demo cable' -PassThru
+          Start-Sleep 8
+          if ($a.HasExited) { "note: the window couldn't open here, exit code $($a.ExitCode)" } else { 'ok: the window opens' }
+          $p = Start-Process "$dir\Uninstall Flash Keyboard.exe" '/uninstall /quiet' -Wait -PassThru
+          Start-Sleep 6
+          Check 'uninstall finished' ($p.ExitCode -eq 0)
+          Check 'folder removed' (-not (Test-Path $dir))
+          Check 'not listed in Apps' (-not (Test-Path $key))
+          Check 'shortcuts removed' (-not ((Test-Path $links[0]) -or (Test-Path $links[1])))
+          Check 'start with Windows off' ((Get-ItemProperty $run | Out-String) -notmatch 'FlashKeyboard.exe')
+
       - uses: actions/upload-artifact@v4
         with:
           name: installer
