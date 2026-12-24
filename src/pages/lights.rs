@@ -1,7 +1,5 @@
 //! Lighting and Key colours.
 
-use std::time::Duration;
-
 use ak820::lighting::{Direction, Lighting, Mode};
 use ak820::Rgb;
 use eframe::egui::{Align, Layout, Ui};
@@ -55,7 +53,7 @@ impl App {
         let moving = l.speed > 0 && !matches!(l.mode, Mode::Off | Mode::Static) && l.brightness > 0;
         if moving {
             self.t += ui.input(|i| i.stable_dt).min(0.1) * l.speed as f32 * 0.4;
-            ui.ctx().request_repaint_after(Duration::from_millis(40));
+            crate::app::animate(ui.ctx(), 40);
         }
         let t = self.t;
         keyboard::draw(

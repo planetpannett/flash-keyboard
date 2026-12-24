@@ -2,7 +2,7 @@
 //! to the keyboard so the window never freezes.
 
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use ak820::macros::TextLayout;
@@ -72,6 +72,11 @@ struct Inner {
     tx: Mutex<Sender<Job>>,
     repaint: Repaint,
     demo: Option<Conn>,
+    /// Counts changes to the settings or the state, for threads that wait for one.
+    changes: Mutex<u64>,
+    changed: Condvar,
+    /// The change number that is on disk. Held while writing, so an older copy never lands last.
+    saved: Mutex<u64>,
 }
 
 #[derive(Clone)]
@@ -97,7 +102,20 @@ impl Core {
             tx: Mutex::new(tx),
             repaint,
             demo,
+            changes: Mutex::new(0),
+            changed: Condvar::new(),
+            saved: Mutex::new(0),
         }));
+        let c = core.clone();
+        std::thread::spawn(move || {
+            let mut seen = 0;
+            loop {
+                seen = c.wait_for_change(seen, Duration::from_secs(3600));
+                // Dragging a slider changes the settings many times a second: write them once.
+                std::thread::sleep(Duration::from_millis(300));
+                c.flush();
+            }
+        });
         let c = core.clone();
         std::thread::spawn(move || Worker { core: c, last_lights: None, clock_done: false, sleep_retry: None }.run(rx));
         core
@@ -119,16 +137,38 @@ impl Core {
         self.0.live.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Change the settings and save them.
+    fn note_change(&self) {
+        *self.0.changes.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        self.0.changed.notify_all();
+    }
+
+    /// Wait until something has changed since `seen` (or `most` has passed); returns the new number.
+    pub fn wait_for_change(&self, seen: u64, most: Duration) -> u64 {
+        let g = self.0.changes.lock().unwrap_or_else(|e| e.into_inner());
+        *self.0.changed.wait_timeout_while(g, most, |n| *n == seen).unwrap_or_else(|e| e.into_inner()).0
+    }
+
+    /// Change the settings. They are written to disk a moment later, away from the window.
     pub fn edit<R>(&self, f: impl FnOnce(&mut Config) -> R) -> R {
-        let mut c = self.cfg();
-        let r = f(&mut c);
-        let saved = self.0.store.save(&c);
-        drop(c);
-        if let Err(e) = saved {
+        let r = f(&mut self.cfg());
+        self.note_change();
+        r
+    }
+
+    /// Write the settings now if they aren't on disk yet. Called before the app closes too.
+    pub fn flush(&self) {
+        let mut saved = self.0.saved.lock().unwrap_or_else(|e| e.into_inner());
+        let now = *self.0.changes.lock().unwrap_or_else(|e| e.into_inner());
+        if *saved == now {
+            return;
+        }
+        let copy = self.cfg().clone();
+        *saved = now;
+        let r = self.0.store.save(&copy);
+        drop(saved);
+        if let Err(e) = r {
             self.say(format!("Couldn't save your settings: {e}"), true);
         }
-        r
     }
 
     pub fn say(&self, text: impl Into<String>, error: bool) {
@@ -228,10 +268,26 @@ const SAME_CHANGE: Duration = Duration::from_secs(3);
 impl Worker {
     fn run(mut self, rx: Receiver<Job>) {
         let mut ajazz_at: Option<Instant> = None;
+        // Opening every USB device to look for the keyboard is slow work, so it is only done when
+        // the list of devices has changed, or now and then to be sure.
+        let mut devices = None;
+        let mut changed = Instant::now();
+        let mut probed: Option<Instant> = None;
         loop {
-            self.probe();
+            let now = crate::platform::devices();
+            if now != devices {
+                devices = now;
+                changed = Instant::now();
+            }
+            // Something just plugged in can take a few seconds to get ready.
+            let new = changed.elapsed() < Duration::from_secs(10);
+            let wait = if self.core.live_mut().conn.ready() { 60 } else { 10 };
+            if now.is_none() || new || probed.is_none_or(|t| t.elapsed() > Duration::from_secs(wait)) {
+                probed = Some(Instant::now());
+                self.probe();
+            }
             self.sleep_timer();
-            if ajazz_at.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
+            if ajazz_at.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) && crate::platform::app_window_visible() {
                 ajazz_at = Some(Instant::now());
                 let on = self.core.0.demo.is_none() && crate::platform::ajazz_running();
                 let mut l = self.core.live_mut();
@@ -245,10 +301,8 @@ impl Worker {
                 Ok(first) => {
                     let mut jobs = vec![first];
                     jobs.extend(rx.try_iter());
-                    for (i, j) in drop_stale(jobs).into_iter().enumerate() {
-                        if i > 0 {
-                            self.probe();
-                        }
+                    for j in drop_stale(jobs) {
+                        self.probe();
                         self.execute(j);
                     }
                 }
@@ -277,6 +331,7 @@ impl Worker {
             changed
         };
         if changed {
+            self.core.note_change();
             (self.core.0.repaint)();
         }
         if ready && !self.clock_done {
@@ -714,6 +769,7 @@ mod tests {
         assert!(matches!(on.lights, Some(Lights::Keys { .. })));
         assert!(on.picture.is_some() && on.keys.is_some());
         assert!(c.cfg().pending.is_none());
+        c.flush();
         assert_eq!(c.store().load().on_keyboard, on);
     }
 
@@ -753,6 +809,21 @@ mod tests {
         assert_eq!(amber(2), Rgb(255, 116, 3));
         assert!((0..10).all(|s| amber(s + 1).1 < amber(s).1), "every step is deeper");
         assert!(amber(10).1 > 10, "still amber-ish at the top");
+    }
+
+    #[test]
+    fn settings_are_written_soon_and_only_once() {
+        let c = demo("flush", Conn::Dongle);
+        for i in 0..50 {
+            c.edit(|x| x.colour_strength = i % 10);
+        }
+        c.edit(|x| x.colour_strength = 6);
+        assert_ne!(c.store().load().colour_strength, 6, "not on the caller's time");
+        std::thread::sleep(Duration::from_millis(900));
+        assert_eq!(c.store().load().colour_strength, 6);
+        c.edit(|x| x.colour_strength = 1);
+        c.flush();
+        assert_eq!(c.store().load().colour_strength, 1, "straight away when closing");
     }
 
     #[test]
@@ -803,5 +874,49 @@ mod tests {
         let v = drop_stale(vec![l(Mode::Static), Job::Clock, l(Mode::Off), l(Mode::Tilt)]);
         assert_eq!(v.len(), 2);
         assert!(matches!(&v[1], Job::Lights(Lights::Effect(x)) if x.mode == Mode::Tilt));
+    }
+}
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+    use crate::store::tests::{full_config, temp_store};
+
+    #[test]
+    #[ignore]
+    fn cost_of_one_slider_step() {
+        let st = temp_store("bench");
+        let mut c = full_config(&st);
+        let p = c.profiles[0].clone();
+        for i in 0..20 {
+            c.profiles.push(Profile { name: format!("P{i}"), colours: Some(crate::layout::LAYOUT.iter().map(|k| (k.0.to_string(), Rgb(1, 2, 3))).collect()), ..p.clone() });
+        }
+        st.save(&c).unwrap();
+        let core = Core::start(st, Some(Conn::Dongle), Arc::new(|| {}));
+        let mut v: Vec<f64> = (0..300)
+            .map(|i| {
+                let t = Instant::now();
+                core.edit(|c| c.colour_strength = i as u8 % 10);
+                t.elapsed().as_secs_f64() * 1e3
+            })
+            .collect();
+        v.sort_by(f64::total_cmp);
+        println!("BENCH one slider step on the window's thread: median {:.3} ms, worst {:.3} ms", v[150], v[299]);
+    }
+
+    #[test]
+    #[ignore]
+    fn cost_of_looking_for_the_keyboard() {
+        let t = Instant::now();
+        for _ in 0..20 {
+            let _ = Keyboard::open();
+        }
+        println!("BENCH full search for the keyboard: {:.2} ms each", t.elapsed().as_secs_f64() * 1e3 / 20.0);
+        let t = Instant::now();
+        for _ in 0..2000 {
+            std::hint::black_box(crate::platform::devices());
+        }
+        println!("BENCH asking Windows if devices changed: {:.4} ms each, answer {:?}", t.elapsed().as_secs_f64() * 1e3 / 2000.0, crate::platform::devices().is_some());
+        assert_eq!(crate::platform::devices(), crate::platform::devices(), "steady while nothing changes");
     }
 }

@@ -573,7 +573,7 @@ impl Keyboard {
 
         Ok(Profile {
             sync_clock: None,
-            lighting: Some(lighting.clone()),
+            lighting: Some(lighting),
             key_colors: Some(KeyColors { base, brightness: lighting.brightness.max(1), keys }),
             system: Some(System::from_settings(&sys)),
             keymap: Some(Keymap { normal, fn_layer: BTreeMap::new() }),

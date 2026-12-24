@@ -293,6 +293,14 @@ impl Config {
         taken.then_some("You already have a profile with that name.")
     }
 
+    /// Add profiles, renaming any whose name is taken.
+    pub fn add_profiles(&mut self, list: Vec<Profile>) {
+        for mut p in list {
+            p.name = self.free_name(p.name.trim());
+            self.profiles.push(p);
+        }
+    }
+
     fn free_name(&self, name: &str) -> String {
         if self.name_problem(name, None).is_none() {
             return name.to_string();
@@ -470,10 +478,7 @@ impl Store {
             ready.push(p);
         }
         let n = ready.len();
-        for mut p in ready {
-            p.name = c.free_name(p.name.trim());
-            c.profiles.push(p);
-        }
+        c.add_profiles(ready);
         Ok(n)
     }
 }

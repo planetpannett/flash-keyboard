@@ -42,6 +42,7 @@ mod win {
         fn FindWindowW(class: *const u16, title: *const u16) -> *mut c_void;
         fn ShowWindow(h: *mut c_void, cmd: i32) -> i32;
         fn IsIconic(h: *mut c_void) -> i32;
+        fn IsWindowVisible(h: *mut c_void) -> i32;
         fn SetForegroundWindow(h: *mut c_void) -> i32;
     }
 
@@ -93,6 +94,43 @@ mod win {
             }
             GetTickCount().wrapping_sub(i.time) / 1000
         }
+    }
+
+    /// A number that changes when a USB or Bluetooth input device comes or goes. Asks Windows for
+    /// the list it already has, without opening anything.
+    pub fn devices() -> Option<u64> {
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct RawDevice {
+            handle: *mut c_void,
+            kind: u32,
+        }
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetRawInputDeviceList(list: *mut RawDevice, n: *mut u32, size: u32) -> u32;
+        }
+        let size = std::mem::size_of::<RawDevice>() as u32;
+        let mut n = 0u32;
+        // SAFETY: the first call only asks how many there are; the second gets a list that long.
+        unsafe {
+            if GetRawInputDeviceList(std::ptr::null_mut(), &mut n, size) != 0 {
+                return None;
+            }
+            // Room for a few more, in case one is plugged in between the calls.
+            n += 8;
+            let mut list = vec![RawDevice { handle: std::ptr::null_mut(), kind: 0 }; n as usize];
+            let got = GetRawInputDeviceList(list.as_mut_ptr(), &mut n, size);
+            if got == u32::MAX {
+                return None;
+            }
+            // Each device gets a new handle when it is plugged in. The order doesn't matter.
+            Some(list[..got as usize].iter().fold(got as u64, |sum, d| sum.wrapping_add((d.handle as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))))
+        }
+    }
+
+    pub fn app_window_visible() -> bool {
+        // SAFETY: a NUL-terminated title; a null handle is allowed.
+        unsafe { IsWindowVisible(FindWindowW(std::ptr::null(), wide(super::WINDOW_TITLE).as_ptr())) != 0 }
     }
 
     pub fn ajazz_running() -> bool {
@@ -266,6 +304,12 @@ mod other {
     use std::path::PathBuf;
     pub fn idle_secs() -> u32 {
         0
+    }
+    pub fn devices() -> Option<u64> {
+        None
+    }
+    pub fn app_window_visible() -> bool {
+        true
     }
     pub fn ajazz_running() -> bool {
         false

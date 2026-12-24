@@ -302,7 +302,7 @@ impl Profile {
     /// Overlay the sections set in `other` onto `self`.
     pub fn merge(&mut self, other: &Profile) {
         if other.lighting.is_some() {
-            self.lighting = other.lighting.clone();
+            self.lighting = other.lighting;
         }
         if other.key_colors.is_some() {
             self.key_colors = other.key_colors.clone();
@@ -347,7 +347,7 @@ impl Profile {
         if (&self.lighting, &self.key_colors) != (&current.lighting, &current.key_colors)
             && (self.lighting.is_some() || self.key_colors.is_some())
         {
-            out.lighting = self.lighting.clone();
+            out.lighting = self.lighting;
             out.key_colors = self.key_colors.clone();
             any = true;
         }

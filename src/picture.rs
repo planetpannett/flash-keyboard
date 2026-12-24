@@ -9,6 +9,9 @@ use crate::store::{LongGif, Picture};
 
 /// Frames are shrunk to this (shorter side) while loading, so a big GIF doesn't fill the memory.
 const WORK_SIDE: u32 = 320;
+/// Most memory one decoded GIF may use. Longer ones are kept at a lower resolution, still at
+/// least as sharp as the keyboard's 128-pixel screen.
+const MAX_BYTES: usize = 128 << 20;
 /// Longest GIF that is read.
 const READ_FRAMES: usize = 1500;
 
@@ -17,28 +20,54 @@ pub struct Decoded {
     pub ms: Vec<u32>,
 }
 
-fn shrink(img: RgbaImage) -> RgbaImage {
-    let side = img.width().min(img.height());
-    if side <= WORK_SIDE {
+/// The size of a picture once its shorter side is at most `to`.
+fn smaller(w: u32, h: u32, to: u32) -> (u32, u32) {
+    let side = w.min(h).max(1);
+    if side <= to {
+        return (w, h);
+    }
+    let f = |v: u32| ((v as u64 * to as u64 + side as u64 / 2) / side as u64) as u32;
+    (f(w), f(h))
+}
+
+fn resize(img: RgbaImage, (w, h): (u32, u32)) -> RgbaImage {
+    if img.dimensions() == (w, h) {
         return img;
     }
-    let s = WORK_SIDE as f32 / side as f32;
-    let (w, h) = ((img.width() as f32 * s) as u32, (img.height() as f32 * s) as u32);
-    imageops::resize(&img, w.max(1), h.max(1), imageops::FilterType::Triangle)
+    imageops::resize(&img, w, h, imageops::FilterType::Triangle)
 }
 
 pub fn decode(path: &Path, first_only: bool) -> Result<Decoded, String> {
+    decode_within(path, first_only, MAX_BYTES)
+}
+
+fn decode_within(path: &Path, first_only: bool, max_bytes: usize) -> Result<Decoded, String> {
     let bad = |e: image::ImageError| format!("That picture couldn't be opened: {e}");
     if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gif")) {
         let file = std::io::BufReader::new(std::fs::File::open(path).map_err(|e| e.to_string())?);
         let gif = image::codecs::gif::GifDecoder::new(file).map_err(bad)?;
-        let (mut frames, mut ms) = (Vec::new(), Vec::new());
+        let (mut frames, mut ms) = (Vec::<RgbaImage>::new(), Vec::new());
+        let (mut side, mut bytes, mut size) = (WORK_SIDE, 0, None);
         for f in gif.into_frames().take(if first_only { 1 } else { READ_FRAMES }) {
             let f = f.map_err(bad)?;
             let (n, d) = f.delay().numer_denom_ms();
             // GIFs that give no delay play at 100 ms in browsers too.
             ms.push(n.checked_div(d).filter(|v| *v > 10).unwrap_or(100));
-            frames.push(shrink(f.into_buffer()));
+            let f = f.into_buffer();
+            // Every frame ends up exactly the same size, or the picture would jitter.
+            let to = *size.get_or_insert_with(|| smaller(f.width(), f.height(), side));
+            let f = resize(f, to);
+            bytes += f.len();
+            frames.push(f);
+            if bytes > max_bytes && side > screen::SIZE {
+                side = (side * 7 / 10).max(screen::SIZE);
+                let to = smaller(to.0, to.1, side);
+                size = Some(to);
+                for f in &mut frames {
+                    *f = resize(std::mem::take(f), to);
+                }
+                bytes = frames.iter().map(|f| f.len()).sum();
+            }
         }
         if frames.is_empty() {
             return Err("That GIF has no pictures in it.".into());
@@ -50,7 +79,7 @@ pub fn decode(path: &Path, first_only: bool) -> Result<Decoded, String> {
         .map_err(|e| e.to_string())?
         .decode()
         .map_err(bad)?;
-    Ok(Decoded { frames: vec![shrink(img.to_rgba8())], ms: vec![0] })
+    Ok(Decoded { frames: vec![resize(img.to_rgba8(), smaller(img.width(), img.height(), WORK_SIDE))], ms: vec![0] })
 }
 
 /// The frames that will be sent and how long each one shows, in ms.
@@ -161,5 +190,23 @@ mod tests {
         assert_eq!(decode(&p, true).unwrap().frames.len(), 1);
         assert_eq!(blocks(&d, &pic(LongGif::Section, 0, 1.0)).len(), screen::block_count(140));
         let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn long_gifs_stay_within_the_memory_limit() {
+        let path = std::env::temp_dir().join(format!("fk-long-{}.gif", std::process::id()));
+        let f = std::fs::File::create(&path).unwrap();
+        let mut e = image::codecs::gif::GifEncoder::new_with_speed(f, 30);
+        for i in 0..60u32 {
+            let img = RgbaImage::from_pixel(300, 225, image::Rgba([i as u8, 40, 90, 255]));
+            e.encode_frame(image::Frame::from_parts(img, 0, 0, image::Delay::from_numer_denom_ms(50, 1))).unwrap();
+        }
+        drop(e);
+        let d = decode_within(&path, false, 6 << 20).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!((d.frames.len(), d.ms.len()), (60, 60));
+        let bytes: usize = d.frames.iter().map(|f| f.len()).sum();
+        assert!(bytes <= 6 << 20, "{bytes}");
+        assert!(d.frames.iter().all(|f| f.height() >= screen::SIZE && f.dimensions() == d.frames[0].dimensions()));
     }
 }

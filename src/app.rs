@@ -120,7 +120,10 @@ impl App {
                 }
                 TrayEvent::Profile(n) => c.use_profile(&n),
                 TrayEvent::Undo => c.undo(),
-                TrayEvent::Exit => std::process::exit(0),
+                TrayEvent::Exit => {
+                    c.flush();
+                    std::process::exit(0)
+                }
             }))
         };
         #[cfg(windows)]
@@ -129,7 +132,9 @@ impl App {
             let c = core.clone();
             std::thread::spawn(move || {
                 let mut last = None;
+                let mut seen = u64::MAX;
                 loop {
+                    seen = c.wait_for_change(seen, Duration::from_secs(60));
                     let status = c.live().conn.text();
                     let m = {
                         let c = c.cfg();
@@ -144,7 +149,8 @@ impl App {
                         t.set_menu(m.clone());
                         last = Some(m);
                     }
-                    std::thread::sleep(Duration::from_millis(400));
+                    // At most a few times a second, however fast things change.
+                    std::thread::sleep(Duration::from_millis(200));
                 }
             });
         }
@@ -269,6 +275,8 @@ impl App {
         #[cfg(windows)]
         if self.tray.is_some() && self.core.cfg().keep_in_tray {
             crate::platform::show_app_window(false);
+            // A long GIF takes a lot of memory; load it again when the window comes back.
+            self.screen.release();
             return;
         }
         self.quitting = true;
@@ -587,8 +595,21 @@ impl eframe::App for App {
         self.send_due_lights(ctx);
     }
 
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.core.flush();
+    }
+
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         self.p.bg.to_normalized_gamma_f32()
+    }
+}
+
+/// Draw the next frame of a moving picture: a few times a second while another app is in use,
+/// and not at all while minimised.
+pub fn animate(ctx: &egui::Context, ms: u64) {
+    let (focused, minimised) = ctx.input(|i| (i.focused, i.viewport().minimized == Some(true)));
+    if !minimised {
+        ctx.request_repaint_after(Duration::from_millis(if focused { ms } else { ms.max(200) }));
     }
 }
 

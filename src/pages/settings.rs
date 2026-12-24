@@ -83,11 +83,14 @@ impl App {
                         (c.start_with_windows, c.keep_in_tray, c.clock_on_start)
                     };
                     if check_row(ui, &p, "Start with Windows", &mut start) {
-                        if app.core.demo() || platform::set_autostart(start) {
-                            app.core.edit(|c| c.start_with_windows = start);
-                        } else {
-                            app.core.say("Windows wouldn't save that setting.", true);
-                        }
+                        app.core.edit(|c| c.start_with_windows = start);
+                        let core = app.core.clone();
+                        std::thread::spawn(move || {
+                            if !core.demo() && !platform::set_autostart(start) {
+                                core.edit(|c| c.start_with_windows = !start);
+                                core.say("Windows wouldn't save that setting.", true);
+                            }
+                        });
                     }
                     if check_row(ui, &p, "Keep running in the tray when closed", &mut tray) {
                         app.core.edit(|c| c.keep_in_tray = tray);

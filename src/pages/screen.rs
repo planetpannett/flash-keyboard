@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use ak820::screen::MAX_FRAMES;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Rounding, Sense, Stroke, TextureHandle, Ui, Vec2};
@@ -31,6 +30,14 @@ pub struct ScreenPage {
 
 type Slot2 = Arc<Mutex<Option<Result<Picture, String>>>>;
 
+impl ScreenPage {
+    /// Let go of the decoded picture.
+    pub fn release(&mut self) {
+        self.open = None;
+        self.tex = None;
+    }
+}
+
 enum Thumb {
     Loading(Slot),
     Ready(TextureHandle),
@@ -54,14 +61,6 @@ fn texture(ctx: &egui::Context, name: &str, img: &image::RgbImage) -> TextureHan
 }
 
 impl App {
-    /// Take a picture into the app and use it on the Screen page (or in the profile editor).
-    fn add_picture(&mut self, path: &std::path::Path) {
-        match self.core.store().add_picture(path) {
-            Ok(pic) => self.picture_added(pic),
-            Err(e) => self.core.say(e, true),
-        }
-    }
-
     fn picture_added(&mut self, pic: Picture) {
         if let Some(e) = &mut self.editor {
             e.picture = Some(pic);
@@ -91,7 +90,12 @@ impl App {
             None => {}
         }
         if let Some(f) = ctx.input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone())) {
-            self.add_picture(&f);
+            // Copying a big file can take a while: not on the window's thread.
+            let (slot, store, ctx) = (self.screen.picked.clone(), self.core.store().clone(), ctx.clone());
+            std::thread::spawn(move || {
+                *slot.lock().unwrap() = Some(store.add_picture(&f));
+                ctx.request_repaint();
+            });
         }
     }
 
@@ -278,7 +282,7 @@ impl App {
             for (f, ms) in &frames {
                 i = *f;
                 if t < *ms {
-                    ui.ctx().request_repaint_after(Duration::from_millis((*ms - t).max(10) as u64));
+                    crate::app::animate(ui.ctx(), (*ms - t).max(10) as u64);
                     break;
                 }
                 t -= ms;

@@ -57,6 +57,11 @@ fn main() {
         }
         std::process::exit(if ok.is_ok() { 0 } else { 1 });
     }
+    // If the app ever stops unexpectedly, leave a note saying where.
+    let note = store.dir.join("crash.txt");
+    std::panic::set_hook(Box::new(move |e| {
+        let _ = std::fs::write(&note, format!("Flash Keyboard {}\n{e}\n", env!("CARGO_PKG_VERSION")));
+    }));
     let icon = egui::IconData { rgba: include_bytes!("../assets/icon_64.rgba").to_vec(), width: 64, height: 64 };
     if has("screen-test") {
         let options = eframe::NativeOptions {

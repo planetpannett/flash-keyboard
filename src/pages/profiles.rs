@@ -110,7 +110,14 @@ impl App {
                     std::thread::spawn(move || {
                         if let Some(f) = platform::pick_import() {
                             let store = core.store().clone();
-                            match core.edit(|c| store.import(&f, c)) {
+                            // Read the file first, so the window never waits for the disk.
+                            let mut copy = core.cfg().clone();
+                            let had = copy.profiles.len();
+                            let r = store.import(&f, &mut copy);
+                            if r.is_ok() {
+                                core.edit(|c| c.add_profiles(copy.profiles.split_off(had)));
+                            }
+                            match r {
                                 Ok(1) => core.say("1 profile added.", false),
                                 Ok(n) => core.say(format!("{n} profiles added."), false),
                                 Err(e) => core.say(e, true),
