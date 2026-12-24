@@ -22,6 +22,8 @@ pub struct Look {
     pub selected: bool,
     pub changed: bool,
     pub locked: bool,
+    /// Types what is printed on it, whatever the layout.
+    pub printed: bool,
 }
 
 /// Draw the keyboard; returns the key that was clicked (or painted over while dragging).
@@ -60,7 +62,7 @@ pub fn draw(ui: &mut Ui, p: &Palette, look: impl Fn(&str, f32, f32, f32) -> Look
             if k.selected {
                 ui.painter().rect_stroke(r.expand(1.0), Rounding::same(7.0), Stroke::new(2.0_f32, p.accent_text));
             }
-            if let Some((up, low)) = layout::symbols(key, uk) {
+            if let Some((up, low)) = layout::symbols(key, uk && !k.printed) {
                 // On UK some keys type something other than what is printed on them.
                 let c = if mark && Some((up, low)) != layout::symbols(key, false) && !k.changed { p.accent_text } else { text };
                 for (s, dy) in [(up, -0.19), (low, 0.2)] {
@@ -71,7 +73,7 @@ pub fn draw(ui: &mut Ui, p: &Palette, look: impl Fn(&str, f32, f32, f32) -> Look
                 ui.painter().text(r.center(), Align2::CENTER_CENTER, label, f, text);
             }
             let over = drag && ui.input(|i| i.pointer.primary_down() && i.pointer.interact_pos().is_some_and(|q| r.contains(q)));
-            if let (true, Some((up, low))) = (uk && layout::symbols(key, true) != layout::symbols(key, false), layout::symbols(key, false)) {
+            if let (true, Some((up, low))) = (uk && !k.printed && layout::symbols(key, true) != layout::symbols(key, false), layout::symbols(key, false)) {
                 resp.clone().on_hover_text(format!("Printed on the key: {up} and {low}"));
             }
             if resp.clicked() || (over && ui.ui_contains_pointer()) {

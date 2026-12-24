@@ -183,6 +183,9 @@ pub struct Config {
     /// False in settings from before brightness went from 0-5 to 0-10.
     #[serde(default)]
     pub brightness_of_10: bool,
+    /// The \\ key has been set to type \\ on UK as well (done once, so it can be reset).
+    #[serde(default)]
+    pub backslash_set: bool,
     /// Seconds one 4 KB block of picture takes to send; measured on every send.
     pub secs_per_block: f32,
     pub active: Option<String>,
@@ -214,12 +217,13 @@ impl Default for Config {
             text: TextChoice::Windows,
             colour_strength: 4,
             brightness_of_10: true,
+            backslash_set: true,
             secs_per_block: 0.145,
             active: None,
             saved_colours: Vec::new(),
             lighting: Lighting { brightness: 8, speed: 3, rainbow: true, color: Rgb(0xFF, 0xB2, 0x24), ..Lighting::new(Mode::Rolling) },
             colours: Colours::new(),
-            keys: KeySet::default(),
+            keys: KeySet { keymap: Keymap { normal: [backslash()].into(), ..Default::default() }, ..Default::default() },
             system: System::default(),
             app_sleep: None,
             sleep_shortened: false,
@@ -233,8 +237,15 @@ impl Default for Config {
 }
 
 impl Config {
-    /// Settings from the first test version had brightness 0 to 5.
+    /// Bring settings from earlier versions up to date.
     fn upgrade(&mut self) {
+        if !std::mem::replace(&mut self.backslash_set, true) {
+            for k in std::iter::once(&mut self.keys).chain(self.profiles.iter_mut().filter_map(|p| p.keys.as_mut())) {
+                let (key, target) = backslash();
+                k.keymap.normal.entry(key).or_insert(target);
+            }
+        }
+        // The first test version had brightness 0 to 5.
         if std::mem::replace(&mut self.brightness_of_10, true) {
             return;
         }
@@ -304,6 +315,14 @@ impl Config {
         }
         v.into_iter().map(|p| p.file.as_str()).collect()
     }
+}
+
+/// The code the \\ key should send: Windows types \\ and | for it on both UK and US, while the
+/// key's own code types # and ~ on UK.
+pub const BACKSLASH: &str = "nonus\\";
+
+fn backslash() -> (String, String) {
+    ("backslash".into(), BACKSLASH.into())
 }
 
 fn double(b: &mut u8) {
@@ -544,9 +563,11 @@ pub mod tests {
         let old = std::fs::read_to_string(&file).unwrap().replace("flash_keyboard = 2", "flash_keyboard = 1");
         std::fs::write(&file, old).unwrap();
         st.save(&c).unwrap();
-        let old = std::fs::read_to_string(st.file()).unwrap().replace("brightness_of_10 = true\n", "").replace("colour_strength = 4\n", "");
+        let old = std::fs::read_to_string(st.file()).unwrap().replace("brightness_of_10 = true\n", "").replace("colour_strength = 4\n", "").replace("backslash_set = true\n", "").replace("backslash = '", "old = '").replace("backslash = \"", "old = \"");
         std::fs::write(st.file(), old).unwrap();
         let mut d = st.load();
+        assert_eq!(d.keys.keymap.normal["backslash"], BACKSLASH);
+        assert_eq!(d.profiles[0].keys.as_ref().unwrap().keymap.normal["backslash"], BACKSLASH);
         assert_eq!((d.lighting.brightness, d.profiles[0].lighting.brightness, d.colour_strength), (10, 6, 4));
         assert_eq!(d.pending.as_ref().unwrap().brightness, 8);
         assert!(matches!(d.on_keyboard.lights, Some(Lights::Keys { brightness: 6, .. })));

@@ -28,7 +28,8 @@ your own, shared by every page.
 Make a key do something else, on its own or while holding Fn: another key, a shortcut, media and volume, a mouse click, a macro, or nothing.
 
 Switch between **UK** and **US** at the top of the page. This changes the layout Windows types with, so it applies to every
-keyboard on the PC. With UK there is no key for `\` and `|`, so you can put them on another key.
+keyboard on the PC. The `\` key types `\` and `|` on both once you've sent your keys.
+That leaves UK without a key for `#` and `~`, so you can put them on another key, such as Fn + 3.
 
 ![Keys page](docs/screenshots/keys.png)
 

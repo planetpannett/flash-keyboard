@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering;
 use crate::app::{two, App};
 use crate::layout::LAYOUT;
 use crate::platform;
+use crate::store::BACKSLASH;
 use crate::theme::bold;
 use crate::widgets::*;
 
@@ -52,11 +53,20 @@ pub const MODS: [(&str, &str); 4] = [("ctrl", "Ctrl"), ("shift", "Shift"), ("alt
 
 /// Keys that can be sent: `(name in the keyboard code, label)`.
 pub fn sendable() -> Vec<(&'static str, String)> {
-    let mut v: Vec<(&'static str, String)> = LAYOUT.iter().filter(|k| k.0 != "fn").map(|k| (k.0, key_label(k.0))).collect();
-    for (n, l) in [("insert", "Insert"), ("end", "End"), ("printscreen", "Print Screen"), ("scrolllock", "Scroll Lock"), ("pause", "Pause"), ("menu", "Menu"), ("numlock", "Num Lock"), ("nonus\\", "\\ and | (UK)"), ("f13", "F13"), ("f14", "F14"), ("f15", "F15"), ("f16", "F16")] {
+    let mut v: Vec<(&'static str, String)> = LAYOUT.iter().filter(|k| k.0 != "fn").map(|k| (k.0, target_label(k.0))).collect();
+    for (n, l) in [("insert", "Insert"), ("end", "End"), ("printscreen", "Print Screen"), ("scrolllock", "Scroll Lock"), ("pause", "Pause"), ("menu", "Menu"), ("numlock", "Num Lock"), (BACKSLASH, "\\ and |"), ("f13", "F13"), ("f14", "F14"), ("f15", "F15"), ("f16", "F16")] {
         v.push((n, l.into()));
     }
     v
+}
+
+/// What a key code types, which on UK isn't always what is printed on its key.
+pub fn target_label(name: &str) -> String {
+    match name {
+        BACKSLASH => "\\ and |".into(),
+        "backslash" if platform::windows_layout_is_uk() => "# and ~".into(),
+        _ => key_label(name),
+    }
 }
 
 /// "Page Down" for "pgdn", and so on.
@@ -82,8 +92,6 @@ pub fn key_label(name: &str) -> String {
         "insert" => "Insert",
         "pause" => "Pause",
         "menu" => "Menu",
-        "nonus\\" => "\\ and | (UK)",
-        "backslash" if crate::platform::windows_layout_is_uk() => "#",
         _ => "",
     };
     if !special.is_empty() {
@@ -125,7 +133,7 @@ pub fn describe(target: &str) -> String {
     if let Some((_, n)) = ACTS.iter().find(|(a, _)| matches!(a, Act::Fixed(f) if *f == target)) {
         return n.to_string();
     }
-    target.trim_start_matches("multi:").split('+').map(key_label).collect::<Vec<_>>().join(" + ")
+    target.trim_start_matches("multi:").split('+').map(target_label).collect::<Vec<_>>().join(" + ")
 }
 
 impl App {
@@ -166,10 +174,11 @@ impl App {
         let map = if fn_layer { &keys.keymap.fn_layer } else { &keys.keymap.normal };
         let sel = self.keys.selected.clone();
         let locked = |k: &str| ak820::keys::check_remappable(k, fn_layer).is_err();
+        let same = keys.keymap.normal.get("backslash").is_some_and(|t| t == BACKSLASH);
         let hit = keyboard::draw(
             ui,
             &p,
-            |k, _, _, _| Look { light: None, selected: sel.as_deref() == Some(k), changed: map.contains_key(k), locked: locked(k) },
+            |k, _, _, _| Look { light: None, selected: sel.as_deref() == Some(k), changed: map.contains_key(k) && !(k == "backslash" && same), locked: locked(k), printed: k == "backslash" && same },
             false,
             true,
         );
@@ -271,7 +280,7 @@ impl App {
                     egui::ScrollArea::vertical().id_salt("changed").max_height(176.0).show(ui, |ui| {
                         for (layer, map) in [(false, &keys.keymap.normal), (true, &keys.keymap.fn_layer)] {
                             for (k, t) in map {
-                                row(ui, &format!("{}{}:  {}", if layer { "Fn + " } else { "" }, key_label(k), describe(t)), |ui| {
+                                row(ui, &format!("{}{}:  {}", if layer { "Fn + " } else { "" }, key_label(k), if t == BACKSLASH && k == "backslash" { "\\ and | on UK and US".into() } else { describe(t) }), |ui| {
                                     if button(ui, &p, "Reset").clicked() {
                                         reset = Some((layer, k.clone()));
                                     }
@@ -303,7 +312,7 @@ impl App {
 /// Pick one key from a list.
 pub fn key_combo(ui: &mut Ui, id: &str, now: &str) -> Option<String> {
     let mut out = None;
-    eframe::egui::ComboBox::from_id_salt(id).width(150.0).selected_text(key_label(now)).show_ui(ui, |ui| {
+    eframe::egui::ComboBox::from_id_salt(id).width(150.0).selected_text(target_label(now)).show_ui(ui, |ui| {
         for (n, l) in sendable() {
             let mut v = now.to_string();
             menu_item(ui, &mut v, n.to_string(), &l);

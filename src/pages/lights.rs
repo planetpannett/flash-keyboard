@@ -61,7 +61,7 @@ impl App {
         keyboard::draw(
             ui,
             &p,
-            |_, x, y, w| Look { light: keyboard::effect(&before, x, y, w, t), selected: false, changed: false, locked: false },
+            |_, x, y, w| Look { light: keyboard::effect(&before, x, y, w, t), selected: false, changed: false, locked: false, printed: true },
             false,
             false,
         );
@@ -174,6 +174,7 @@ impl App {
                 selected: false,
                 changed: false,
                 locked: false,
+                printed: true,
             },
             true,
             false,

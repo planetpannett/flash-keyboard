@@ -446,6 +446,15 @@ impl App {
                 }
             });
         }
+        if self.page == Page::Keys && live.sending.is_none() && crate::platform::windows_layout_is_uk() {
+            let c = self.core.cfg();
+            let want = |k: &crate::store::KeySet| k.keymap.normal.get("backslash").is_some_and(|t| t == crate::store::BACKSLASH);
+            let waiting = want(&c.keys) && !c.on_keyboard.keys.as_ref().is_some_and(want);
+            drop(c);
+            if waiting {
+                banner(ui, &p, "Press Send to keyboard once, so the \\ key types \\ and | on UK as well.", |_| {});
+            }
+        }
         let need = match self.page {
             Page::Colours => Some("Individual key colours need"),
             Page::Screen => Some("Pictures need"),
