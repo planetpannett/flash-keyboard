@@ -74,7 +74,7 @@ pub struct App {
     #[cfg(windows)]
     tray: Option<crate::tray::TrayHandle>,
     #[cfg(windows)]
-    menu: Option<crate::tray::TrayMenu>,
+    hide_after: u8,
 }
 
 pub struct Start {
@@ -82,6 +82,7 @@ pub struct Start {
     pub demo: Option<Conn>,
     pub shots: Option<std::path::PathBuf>,
     pub page: Page,
+    pub hidden: bool,
 }
 
 struct Shots {
@@ -117,6 +118,31 @@ impl App {
                 TrayEvent::Exit => std::process::exit(0),
             }))
         };
+        #[cfg(windows)]
+        if let Some(t) = tray.clone() {
+            // On its own thread, because the window doesn't update while it is hidden.
+            let c = core.clone();
+            std::thread::spawn(move || {
+                let mut last = None;
+                loop {
+                    let status = c.live().conn.text();
+                    let m = {
+                        let c = c.cfg();
+                        crate::tray::TrayMenu {
+                            status,
+                            profiles: c.profiles.iter().map(|p| p.name.clone()).collect(),
+                            active: c.active.clone(),
+                            can_undo: !c.undo.is_empty(),
+                        }
+                    };
+                    if last.as_ref() != Some(&m) {
+                        t.set_menu(m.clone());
+                        last = Some(m);
+                    }
+                    std::thread::sleep(Duration::from_millis(400));
+                }
+            });
+        }
         let mut app = App {
             p: theme::DARK,
             applied: None,
@@ -154,7 +180,7 @@ impl App {
             #[cfg(windows)]
             tray,
             #[cfg(windows)]
-            menu: None,
+            hide_after: if start.hidden { 2 } else { 0 },
             core,
         };
         if app.core.cfg().check_updates && !app.core.demo() {
@@ -233,23 +259,6 @@ impl App {
         }
         self.quitting = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-    }
-
-    #[cfg(windows)]
-    fn update_tray(&mut self, live: &Live) {
-        let Some(t) = &self.tray else { return };
-        let c = self.core.cfg();
-        let m = crate::tray::TrayMenu {
-            status: live.conn.text(),
-            profiles: c.profiles.iter().map(|p| p.name.clone()).collect(),
-            active: c.active.clone(),
-            can_undo: !c.undo.is_empty(),
-        };
-        drop(c);
-        if self.menu.as_ref() != Some(&m) {
-            t.set_menu(m.clone());
-            self.menu = Some(m);
-        }
     }
 
     fn title_bar(&mut self, ctx: &egui::Context) {
@@ -478,7 +487,18 @@ impl eframe::App for App {
         self.take_shots(ctx);
         let live = self.core.live();
         #[cfg(windows)]
-        self.update_tray(&live);
+        if self.hide_after > 0 {
+            // The window library always shows the window once it has drawn a frame, so starting
+            // in the tray means hiding it straight after.
+            self.hide_after -= 1;
+            if self.hide_after == 0 {
+                if self.tray.is_some() {
+                    crate::platform::show_app_window(false);
+                }
+            } else {
+                ctx.request_repaint();
+            }
+        }
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.core.cfg().keep_in_tray && cfg!(windows) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.close(ctx);

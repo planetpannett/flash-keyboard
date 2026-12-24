@@ -78,7 +78,7 @@ fn main() {
     let hidden = has("minimized") && cfg!(windows);
     let size = value("size").and_then(|s| s.split_once('x').and_then(|(w, h)| Some([w.parse().ok()?, h.parse().ok()?]))).unwrap_or([1180.0, 900.0]);
     let page = value("page").and_then(|n| app::PAGES.iter().find(|p| p.1.replace(' ', "-").eq_ignore_ascii_case(&n))).map(|p| p.0).unwrap_or(Page::Lighting);
-    let start = Start { store, demo, shots: value("shot").map(Into::into), page };
+    let start = Start { store, demo, shots: value("shot").map(Into::into), page, hidden };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Flash Keyboard")
@@ -86,7 +86,6 @@ fn main() {
             .with_inner_size(size)
             .with_min_inner_size([860.0, 600.0])
             .with_decorations(false)
-            .with_visible(!hidden)
             .with_icon(icon),
         centered: true,
         ..Default::default()
