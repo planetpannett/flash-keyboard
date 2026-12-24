@@ -534,9 +534,9 @@ enum Ready {
 impl Ready {
     fn build(part: &Part, layout: TextLayout) -> Result<Ready, String> {
         Ok(match part {
-            Part::Lights(Lights::Effect(l)) => Ready::Effect(*l),
+            Part::Lights(Lights::Effect(l)) => Ready::Effect(ak820::Lighting { color: for_leds(l.color), ..*l }),
             Part::Lights(Lights::Keys { brightness, colours }) => {
-                let c = KeyColors { base: Rgb(0, 0, 0), brightness: *brightness, keys: colours.clone() };
+                let c = KeyColors { base: Rgb(0, 0, 0), brightness: *brightness, keys: colours.iter().map(|(k, c)| (k.clone(), for_leds(*c))).collect() };
                 c.resolve().map_err(say_error)?;
                 Ready::Colours(c)
             }
@@ -545,6 +545,13 @@ impl Ready {
             Part::Picture(_) => unreachable!("pictures are sent by send_picture"),
         })
     }
+}
+
+/// Screens show a value of 128 at about a fifth of full brightness; the keyboard's LEDs show it
+/// at half. Sent unchanged, every mixed colour looks pale, so convert it first.
+fn for_leds(c: Rgb) -> Rgb {
+    let f = |v: u8| ((v as f32 / 255.0).powf(2.2) * 255.0).round() as u8;
+    Rgb(f(c.0), f(c.1), f(c.2))
 }
 
 fn open() -> Result<Keyboard, String> {
@@ -642,6 +649,20 @@ mod tests {
         assert!(c.cfg().undo.is_empty());
         c.undo();
         wait(&c, "nothing to undo");
+    }
+
+    #[test]
+    fn colours_are_corrected_for_the_leds() {
+        for c in [Rgb(0, 0, 0), Rgb(255, 255, 255), Rgb(255, 0, 0), Rgb(0, 255, 255)] {
+            assert_eq!(for_leds(c), c, "pure colours stay as they are");
+        }
+        assert_eq!(for_leds(Rgb(0xFF, 0xB2, 0x24)), Rgb(255, 116, 3));
+        let l = Lighting { color: Rgb(0x3F, 0x7B, 0xFF), ..Lighting::new(Mode::Static) };
+        let Ok(Ready::Effect(sent)) = Ready::build(&Part::Lights(Lights::Effect(l)), TextLayout::Uk) else { panic!() };
+        assert_eq!(sent.color, for_leds(l.color));
+        let colours = [("w".to_string(), l.color)].into_iter().collect();
+        let Ok(Ready::Colours(k)) = Ready::build(&Part::Lights(Lights::Keys { brightness: 4, colours }), TextLayout::Uk) else { panic!() };
+        assert_eq!(k.keys["w"], sent.color);
     }
 
     #[test]
