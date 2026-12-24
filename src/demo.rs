@@ -78,7 +78,7 @@ pub fn config(store: &Store) -> Config {
         Picture { file, name: name.into(), crop: Default::default(), speed: 1.0, long: LongGif::Section, start: 0 }
     };
     let (sunset, neon, night) = (pic(0, "Sunset.gif", 200), pic(1, "Neon tunnel.gif", 40), pic(2, "Night sky.gif", 60));
-    let light = |mode, color, rainbow| Lighting { brightness: 4, speed: 3, rainbow, color, ..Lighting::new(mode) };
+    let light = |mode, color, rainbow| Lighting { brightness: 8, speed: 3, rainbow, color, ..Lighting::new(mode) };
     let amber = Rgb(0xFF, 0xB2, 0x24);
     let blue = Rgb(0x3F, 0x7B, 0xFF);
     let mut c = Config { picture: Some(sunset.clone()), ..Config::default() };

@@ -15,6 +15,9 @@ Written in Rust. Free, no ads, and no account. It goes online only to check GitH
 Choose from 20 effects, with colour, rainbow, brightness, speed and direction. Changes go to the keyboard straight away,
 and the drawing shows roughly what the effect looks like.
 
+If colours look pale on your keyboard, turn up **Colour strength**. It works on colours you pick, on this page and on Key colours.
+Rainbow colours are made by the keyboard itself, so they don't change.
+
 ### Key colours
 Paint each key its own colour, with shortcuts for WASD and arrows, or fill the whole keyboard. Save up to 10 colours of
 your own, shared by every page.

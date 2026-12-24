@@ -19,7 +19,7 @@ pub struct Look {
 pub fn draw(ui: &mut Ui, p: &Palette, look: impl Fn(&str, f32, f32, f32) -> Look, drag: bool) -> Option<&'static str> {
     let mut hit = None;
     crate::widgets::card(ui, p, |ui| {
-        let w = ui.available_width().min(1120.0).min((ui.ctx().screen_rect().height() * 0.93).max(760.0));
+        let w = ui.available_width().min(1120.0).min((ui.ctx().screen_rect().height() * 0.89).max(760.0));
         let u = w / 16.0;
         let (all, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), u * 6.2), Sense::hover());
         let o = Pos2::new(all.center().x - w / 2.0, all.top());
@@ -110,5 +110,5 @@ pub fn effect(l: &Lighting, x: f32, y: f32, w: f32, t: f32) -> Option<(Color32, 
     } else {
         col(l.color)
     };
-    Some((c, a * (0.14 + l.brightness as f32 * 0.075)))
+    Some((c, a * (0.14 + l.brightness as f32 * 0.0375)))
 }

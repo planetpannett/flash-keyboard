@@ -170,6 +170,11 @@ pub struct Config {
     pub clock_on_start: bool,
     pub check_updates: bool,
     pub text: TextChoice,
+    /// How strongly picked colours are deepened for the LEDs, 0 to 10.
+    pub colour_strength: u8,
+    /// False in settings from before brightness went from 0-5 to 0-10.
+    #[serde(default)]
+    pub brightness_of_10: bool,
     /// Seconds one 4 KB block of picture takes to send; measured on every send.
     pub secs_per_block: f32,
     pub active: Option<String>,
@@ -194,10 +199,12 @@ impl Default for Config {
             clock_on_start: false,
             check_updates: true,
             text: TextChoice::Windows,
+            colour_strength: 4,
+            brightness_of_10: true,
             secs_per_block: 0.145,
             active: None,
             saved_colours: Vec::new(),
-            lighting: Lighting { brightness: 4, speed: 3, rainbow: true, color: Rgb(0xFF, 0xB2, 0x24), ..Lighting::new(Mode::Rolling) },
+            lighting: Lighting { brightness: 8, speed: 3, rainbow: true, color: Rgb(0xFF, 0xB2, 0x24), ..Lighting::new(Mode::Rolling) },
             colours: Colours::new(),
             keys: KeySet::default(),
             system: System::default(),
@@ -211,6 +218,23 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Settings from the first test version had brightness 0 to 5.
+    fn upgrade(&mut self) {
+        if std::mem::replace(&mut self.brightness_of_10, true) {
+            return;
+        }
+        double(&mut self.lighting.brightness);
+        self.profiles.iter_mut().for_each(|p| double(&mut p.lighting.brightness));
+        self.pending.iter_mut().for_each(|p| double(&mut p.brightness));
+        let undo = self.undo.iter_mut().flat_map(|u| &mut u.parts).filter_map(|p| if let Part::Lights(l) = p { Some(l) } else { None });
+        for l in undo.chain(self.on_keyboard.lights.iter_mut()) {
+            match l {
+                Lights::Effect(l) => double(&mut l.brightness),
+                Lights::Keys { brightness, .. } => double(brightness),
+            }
+        }
+    }
+
     pub fn push_undo(&mut self, parts: Vec<Part>) {
         if parts.is_empty() {
             return;
@@ -267,6 +291,10 @@ impl Config {
     }
 }
 
+fn double(b: &mut u8) {
+    *b = (*b).min(5) * 2;
+}
+
 /// Where the settings file and the pictures live.
 #[derive(Clone, Debug)]
 pub struct Store {
@@ -316,6 +344,7 @@ impl Store {
         match toml::from_str::<Config>(&text) {
             Ok(mut c) => {
                 c.saved_colours.truncate(MAX_SAVED_COLOURS);
+                c.upgrade();
                 c
             }
             Err(_) => {
@@ -379,7 +408,7 @@ impl Store {
                 Ok(Exported { profile: p.clone(), picture_data })
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let text = toml::to_string(&ExportFile { flash_keyboard: 1, profiles: list }).map_err(|e| e.to_string())?;
+        let text = toml::to_string(&ExportFile { flash_keyboard: 2, profiles: list }).map_err(|e| e.to_string())?;
         std::fs::write(to, text).map_err(|e| e.to_string())
     }
 
@@ -390,6 +419,9 @@ impl Store {
         let mut ready = Vec::new();
         for e in f.profiles {
             let mut p = e.profile;
+            if f.flash_keyboard < 2 {
+                double(&mut p.lighting.brightness);
+            }
             if let Some(pic) = p.picture.as_mut() {
                 let data = e.picture_data.as_deref().and_then(unbase64).ok_or("A picture in that file is damaged.")?;
                 let ext = Path::new(&pic.file).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -482,6 +514,30 @@ pub mod tests {
         std::fs::write(st.file(), "not = [toml").unwrap();
         assert_eq!(st.load(), Config::default());
         assert!(st.dir.join("settings-unreadable.toml").exists());
+    }
+
+    #[test]
+    fn old_brightness_is_doubled_once() {
+        let st = temp_store("upgrade");
+        let mut c = full_config(&st);
+        c.lighting.brightness = 5;
+        c.profiles[0].lighting.brightness = 3;
+        c.profiles[0].picture = None;
+        let file = st.dir.join("old.flashkeyboard");
+        st.export(&c.profiles, &file).unwrap();
+        let old = std::fs::read_to_string(&file).unwrap().replace("flash_keyboard = 2", "flash_keyboard = 1");
+        std::fs::write(&file, old).unwrap();
+        st.save(&c).unwrap();
+        let old = std::fs::read_to_string(st.file()).unwrap().replace("brightness_of_10 = true\n", "").replace("colour_strength = 4\n", "");
+        std::fs::write(st.file(), old).unwrap();
+        let mut d = st.load();
+        assert_eq!((d.lighting.brightness, d.profiles[0].lighting.brightness, d.colour_strength), (10, 6, 4));
+        assert_eq!(d.pending.as_ref().unwrap().brightness, 8);
+        assert!(matches!(d.on_keyboard.lights, Some(Lights::Keys { brightness: 6, .. })));
+        st.save(&d).unwrap();
+        assert_eq!(st.load(), d, "only once");
+        st.import(&file, &mut d).unwrap();
+        assert_eq!(d.profiles[1].lighting.brightness, 6);
     }
 
     #[test]

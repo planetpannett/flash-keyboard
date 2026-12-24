@@ -130,7 +130,7 @@ pub fn menu_item<T: PartialEq>(ui: &mut Ui, value: &mut T, v: T, name: &str) {
 pub fn slider(ui: &mut Ui, label: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>, step: f64, show: &str) -> Response {
     ui.horizontal(|ui| {
         ui.set_min_height(32.0);
-        let (r, _) = ui.allocate_exact_size(Vec2::new(84.0, 20.0), Sense::hover());
+        let (r, _) = ui.allocate_exact_size(Vec2::new(108.0, 20.0), Sense::hover());
         ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, label, regular(14.0), ui.visuals().text_color());
         ui.spacing_mut().slider_width = (ui.available_width() - 62.0).max(60.0);
         let r = ui.add(egui::Slider::new(value, range).step_by(step).show_value(false));

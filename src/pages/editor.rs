@@ -5,6 +5,7 @@ use ak820::Rgb;
 use eframe::egui::{self, RichText, Rounding, Sense, Stroke, Ui, Vec2};
 
 use super::lights::{fix_direction, EFFECTS};
+use super::{brightness, speed};
 use crate::app::App;
 use crate::store::{Colours, Config, KeySet, Picture, Profile};
 use crate::theme::regular;
@@ -143,9 +144,9 @@ impl App {
             });
             ui.scope(|ui| {
                 ui.set_max_width(460.0);
-                level(ui, "Brightness", &mut e.lighting.brightness);
+                brightness(ui, &mut e.lighting);
                 if e.lighting.mode.caps().speed {
-                    level(ui, "Speed", &mut e.lighting.speed);
+                    speed(ui, &mut e.lighting);
                 }
                 let plain = !e.lighting.rainbow || e.lighting.mode == Mode::Static;
                 pick = self.saved_colours(ui, e.lighting.color, plain).or(pick);
@@ -215,13 +216,6 @@ impl App {
         let c = if on { p.accent_text } else { p.text };
         inner.add(egui::Label::new(RichText::new(name).font(regular(12.5)).color(c)).truncate().selectable(false));
         resp.on_hover_text(name).clicked()
-    }
-}
-
-fn level(ui: &mut Ui, label: &str, v: &mut u8) {
-    let mut f = *v as f32;
-    if slider(ui, label, &mut f, 0.0..=5.0, 1.0, &v.to_string()).changed() {
-        *v = f.round() as u8;
     }
 }
 

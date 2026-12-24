@@ -7,6 +7,7 @@ use ak820::Rgb;
 use eframe::egui::{Align, Layout, Ui};
 
 use super::keyboard::{self, Look};
+use super::{brightness, speed};
 use crate::app::{two, App};
 use crate::layout::LAYOUT;
 use crate::widgets::*;
@@ -109,9 +110,16 @@ impl App {
                     } else if !caps.color && l2.mode != Mode::Off {
                         muted(ui, &p, "This effect always uses every colour.");
                     }
-                    level(ui, "Brightness", &mut l2.brightness);
+                    brightness(ui, &mut l2);
+                    if caps.color {
+                        if !plain {
+                            muted(ui, &p, "Turn Rainbow off to change the colour strength.");
+                        } else if app.colour_strength(ui) {
+                            app.lights_changed();
+                        }
+                    }
                     if caps.speed {
-                        level(ui, "Speed", &mut l2.speed);
+                        speed(ui, &mut l2);
                     }
                     if let Some(axis) = l2.mode.direction_axis() {
                         row(ui, "Direction", |ui| {
@@ -189,17 +197,23 @@ impl App {
                 }
             });
             pick = self.saved_colours(ui, brush, true).or(pick);
+            ui.scope(|ui| {
+                ui.set_max_width(460.0);
+                let mut l = self.core.cfg().lighting;
+                let mut b = l.brightness.max(1) as f32;
+                if slider(ui, "Brightness", &mut b, 1.0..=10.0, 1.0, &l.brightness.max(1).to_string()).changed() {
+                    l.brightness = b.round() as u8;
+                    self.core.edit(|c| c.lighting.brightness = l.brightness);
+                    self.core.say("Not sent yet. Press Send to keyboard when you're ready.", false);
+                }
+                if self.colour_strength(ui) {
+                    self.core.say("Not sent yet. Press Send to keyboard when you're ready.", false);
+                }
+            });
             muted(ui, &p, "Keys without a colour stay dark. Choosing an effect on the Lighting page replaces these colours on the keyboard.");
         });
         if pick.is_some() {
             self.brush = pick;
         }
-    }
-}
-
-fn level(ui: &mut Ui, label: &str, v: &mut u8) {
-    let mut f = *v as f32;
-    if slider(ui, label, &mut f, 0.0..=5.0, 1.0, &v.to_string()).changed() {
-        *v = f.round() as u8;
     }
 }

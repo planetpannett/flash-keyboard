@@ -26,7 +26,40 @@ pub const SWATCHES: [(&str, Rgb); 6] = [
     ("Pink", Rgb(0xFF, 0x4F, 0xA3)),
 ];
 
+/// Brightness, 0 to 10. The keyboard makes rainbow colours itself in 5 steps, so those go up in twos.
+pub fn brightness(ui: &mut Ui, l: &mut ak820::Lighting) {
+    let twos = !l.mode.caps().color || (l.rainbow && l.mode != ak820::lighting::Mode::Static);
+    if twos {
+        l.brightness = l.brightness.div_ceil(2) * 2;
+    }
+    let mut f = l.brightness as f32;
+    if slider(ui, "Brightness", &mut f, 0.0..=10.0, if twos { 2.0 } else { 1.0 }, &l.brightness.to_string()).changed() {
+        l.brightness = f.round() as u8;
+    }
+}
+
+/// Speed, shown as 0 to 10 like the others. The keyboard has 5 steps.
+pub fn speed(ui: &mut Ui, l: &mut ak820::Lighting) {
+    let mut f = l.speed as f32 * 2.0;
+    if slider(ui, "Speed", &mut f, 0.0..=10.0, 2.0, &(l.speed * 2).to_string()).changed() {
+        l.speed = (f / 2.0).round() as u8;
+    }
+}
+
 impl App {
+    /// How deep picked colours look on the keyboard. One setting for every page.
+    pub fn colour_strength(&mut self, ui: &mut Ui) -> bool {
+        let v = self.core.cfg().colour_strength;
+        let mut f = v as f32;
+        let r = slider(ui, "Colour strength", &mut f, 0.0..=10.0, 1.0, &v.to_string());
+        let new = f.round() as u8;
+        if new != v {
+            self.core.edit(|c| c.colour_strength = new);
+        }
+        r.on_hover_text("Turn this up if colours look pale on your keyboard. Very high levels change the shade of mixed colours.");
+        new != v
+    }
+
     pub fn page_ui(&mut self, ui: &mut Ui, live: &Live) {
         match self.page {
             Page::Lighting => self.lighting_page(ui),

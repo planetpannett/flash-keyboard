@@ -306,8 +306,14 @@ impl Worker {
                 self.send(Part::Lights(l.clone()))?;
                 let same = self.last_lights.is_some_and(|t| t.elapsed() < SAME_CHANGE) && matches!(l, Lights::Effect(_));
                 self.last_lights = Some(Instant::now());
-                self.record(vec![Part::Lights(l)], !same);
-                self.core.edit(|c| c.active = None);
+                self.record(vec![Part::Lights(l.clone())], !same);
+                self.core.edit(|c| {
+                    // Changing only the colour strength doesn't stop a profile being in use.
+                    let p = c.profiles.iter().find(|p| Some(&p.name) == c.active.as_ref());
+                    if !p.is_some_and(|p| p.colours.is_none() && Lights::Effect(p.lighting) == l) {
+                        c.active = None;
+                    }
+                });
                 Ok("Lighting sent.".into())
             }
             Job::Keys(k) => {
@@ -458,8 +464,11 @@ impl Worker {
         if let Part::Picture(p) = &part {
             return self.send_picture(p);
         }
-        let layout = self.core.cfg().text.layout();
-        let ready = Ready::build(&part, layout)?;
+        let (layout, strength) = {
+            let c = self.core.cfg();
+            (c.text.layout(), c.colour_strength)
+        };
+        let ready = Ready::build(&part, layout, strength)?;
         if self.core.0.demo.is_some() {
             std::thread::sleep(Duration::from_millis(60));
             return if matches!(ready, Ready::Colours(..)) && !self.wired() { Err(NEEDS_CABLE.into()) } else { Ok(()) };
@@ -532,11 +541,16 @@ enum Ready {
 }
 
 impl Ready {
-    fn build(part: &Part, layout: TextLayout) -> Result<Ready, String> {
+    fn build(part: &Part, layout: TextLayout, strength: u8) -> Result<Ready, String> {
         Ok(match part {
-            Part::Lights(Lights::Effect(l)) => Ready::Effect(ak820::Lighting { color: for_leds(l.color), ..*l }),
+            Part::Lights(Lights::Effect(l)) => {
+                let (brightness, dim) = split_brightness(l.brightness);
+                Ready::Effect(ak820::Lighting { color: for_leds(l.color, strength, dim), brightness, ..*l })
+            }
             Part::Lights(Lights::Keys { brightness, colours }) => {
-                let c = KeyColors { base: Rgb(0, 0, 0), brightness: *brightness, keys: colours.iter().map(|(k, c)| (k.clone(), for_leds(*c))).collect() };
+                let (brightness, dim) = split_brightness(*brightness);
+                let keys = colours.iter().map(|(k, c)| (k.clone(), for_leds(*c, strength, dim))).collect();
+                let c = KeyColors { base: Rgb(0, 0, 0), brightness, keys };
                 c.resolve().map_err(say_error)?;
                 Ready::Colours(c)
             }
@@ -548,10 +562,24 @@ impl Ready {
 }
 
 /// Screens show a value of 128 at about a fifth of full brightness; the keyboard's LEDs show it
-/// at half. Sent unchanged, every mixed colour looks pale, so convert it first.
-fn for_leds(c: Rgb) -> Rgb {
-    let f = |v: u8| ((v as f32 / 255.0).powf(2.2) * 255.0).round() as u8;
+/// at half. Sent unchanged, every mixed colour looks pale. `strength` (0 to 10) sets how far the
+/// weaker parts of a colour are turned down: 2 matches a screen, more is deeper.
+fn for_leds(c: Rgb, strength: u8, dim: f32) -> Rgb {
+    let max = c.0.max(c.1).max(c.2);
+    if max == 0 {
+        return c;
+    }
+    let top = (max as f32 / 255.0).powf(2.2) * dim;
+    let power = 1.0 + 0.6 * strength.min(10) as f32;
+    let f = |v: u8| ((v as f32 / max as f32).powf(power) * top * 255.0).round() as u8;
     Rgb(f(c.0), f(c.1), f(c.2))
+}
+
+/// The keyboard has 5 brightness steps. The app has 10: odd ones use the step above with the
+/// colour itself turned down.
+fn split_brightness(b: u8) -> (u8, f32) {
+    let step = b.min(10).div_ceil(2);
+    (step, if b % 2 == 1 && b < 10 { (step as f32 - 0.5) / step as f32 } else { 1.0 })
 }
 
 fn open() -> Result<Keyboard, String> {
@@ -653,16 +681,30 @@ mod tests {
 
     #[test]
     fn colours_are_corrected_for_the_leds() {
-        for c in [Rgb(0, 0, 0), Rgb(255, 255, 255), Rgb(255, 0, 0), Rgb(0, 255, 255)] {
-            assert_eq!(for_leds(c), c, "pure colours stay as they are");
+        for strength in 0..=10 {
+            for c in [Rgb(0, 0, 0), Rgb(255, 255, 255), Rgb(255, 0, 0), Rgb(0, 255, 255)] {
+                assert_eq!(for_leds(c, strength, 1.0), c, "pure colours stay as they are");
+            }
         }
-        assert_eq!(for_leds(Rgb(0xFF, 0xB2, 0x24)), Rgb(255, 116, 3));
-        let l = Lighting { color: Rgb(0x3F, 0x7B, 0xFF), ..Lighting::new(Mode::Static) };
-        let Ok(Ready::Effect(sent)) = Ready::build(&Part::Lights(Lights::Effect(l)), TextLayout::Uk) else { panic!() };
-        assert_eq!(sent.color, for_leds(l.color));
+        let amber = |s| for_leds(Rgb(0xFF, 0xB2, 0x24), s, 1.0);
+        assert_eq!(amber(0), Rgb(0xFF, 0xB2, 0x24), "0 sends what was picked");
+        assert_eq!(amber(2), Rgb(255, 116, 3));
+        assert!((0..10).all(|s| amber(s + 1).1 < amber(s).1), "every step is deeper");
+        assert!(amber(10).1 > 10, "still amber-ish at the top");
+    }
+
+    #[test]
+    fn ten_brightness_steps() {
+        let steps: Vec<u8> = (0..=10).map(|b| split_brightness(b).0).collect();
+        assert_eq!(steps, [0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5]);
+        let light = |b: u8| split_brightness(b).0 as f32 * split_brightness(b).1;
+        assert!((0..10).all(|b| light(b + 1) > light(b)));
+        let l = Lighting { color: Rgb(200, 0, 0), brightness: 7, ..Lighting::new(Mode::Static) };
+        let Ok(Ready::Effect(sent)) = Ready::build(&Part::Lights(Lights::Effect(l)), TextLayout::Uk, 4) else { panic!() };
+        assert_eq!((sent.brightness, sent.color), (4, for_leds(l.color, 4, 0.875)));
         let colours = [("w".to_string(), l.color)].into_iter().collect();
-        let Ok(Ready::Colours(k)) = Ready::build(&Part::Lights(Lights::Keys { brightness: 4, colours }), TextLayout::Uk) else { panic!() };
-        assert_eq!(k.keys["w"], sent.color);
+        let Ok(Ready::Colours(k)) = Ready::build(&Part::Lights(Lights::Keys { brightness: 7, colours }), TextLayout::Uk, 4) else { panic!() };
+        assert_eq!((k.brightness, k.keys["w"]), (4, sent.color));
     }
 
     #[test]
