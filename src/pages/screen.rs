@@ -143,8 +143,9 @@ impl App {
             self,
             |app, ui| {
                 card(ui, &p, |ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
                     ui.vertical_centered(|ui| {
-                        let (r, resp) = ui.allocate_exact_size(Vec2::splat(276.0), Sense::click_and_drag());
+                        let (r, resp) = ui.allocate_exact_size(Vec2::splat(244.0), Sense::click_and_drag());
                         ui.painter().rect_filled(r, Rounding::same(20.0), Color32::from_rgb(5, 7, 11));
                         let inner = r.shrink(10.0);
                         match (&mut pic, &decoded) {
@@ -192,10 +193,21 @@ impl App {
                             }
                         });
                     });
+                    ui.separator();
+                    row(ui, "Keyboard screen", |ui| {
+                        if button(ui, &p, "Show the clock").on_hover_text("Sets the clock to the PC's time and shows it").clicked() && live.conn.ready() {
+                            app.core.send_clock();
+                        }
+                        if button(ui, &p, "Show my picture").clicked() && live.conn.ready() {
+                            app.core.show_picture();
+                        }
+                    });
+                    muted(ui, &p, "You can use both on the dongle or the cable. Show my picture is still being tested. If nothing changes, press Fn + Del on the keyboard instead.");
                 });
             },
             |app, ui| {
                 card(ui, &p, |ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
                     if let Some(x) = &mut pic2 {
                         let n = match &d2 {
                             Some(Ok(d)) => d.frames.len(),
@@ -242,17 +254,9 @@ impl App {
                             });
                         }
                         muted(ui, &p, "Sending a new picture may replace the one already on the keyboard.");
-                        ui.separator();
+                    } else {
+                        muted(ui, &p, "Choose a picture or GIF and its settings show here.");
                     }
-                    row(ui, "Keyboard screen", |ui| {
-                        if button(ui, &p, "Show the clock").on_hover_text("Sets the clock to the PC's time and shows it").clicked() && live.conn.ready() {
-                            app.core.send_clock();
-                        }
-                        if button(ui, &p, "Show my picture").clicked() && live.conn.ready() {
-                            app.core.show_picture();
-                        }
-                    });
-                    muted(ui, &p, "You can use both on the dongle or the cable. Show my picture is still being tested. If nothing changes, press Fn + Del on the keyboard instead.");
                 });
             },
         );

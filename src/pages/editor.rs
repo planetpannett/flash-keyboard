@@ -116,7 +116,7 @@ impl App {
                     e.choices.push(x.clone());
                 }
             }
-            ui.horizontal_wrapped(|ui| {
+            egui::ScrollArea::horizontal().id_salt("pictures").show(ui, |ui| ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::splat(10.0);
                 for x in e.choices.clone() {
                     let on = e.picture.as_ref() == Some(&x);
@@ -128,7 +128,7 @@ impl App {
                     e.picture = None;
                 }
                 choose = button(ui, &p, "Choose file").clicked();
-            });
+            }));
             if e.picture.is_none() {
                 muted(ui, &p, "With no picture, this profile leaves the keyboard's picture as it is.");
             }
@@ -142,41 +142,46 @@ impl App {
                 ui.add_space(6.0);
                 check(ui, &p, &mut e.lighting.rainbow, "Rainbow");
             });
-            ui.scope(|ui| {
-                ui.set_max_width(460.0);
-                brightness(ui, &mut e.lighting);
-                if e.lighting.mode.caps().speed {
-                    speed(ui, &mut e.lighting);
-                }
-                let plain = !e.lighting.rainbow || e.lighting.mode == Mode::Static;
-                pick = self.saved_colours(ui, e.lighting.color, plain).or(pick);
+            ui.columns(2, |cols| {
+                let plain_layout = egui::Layout::top_down(egui::Align::Min);
+                cols[0].with_layout(plain_layout, |ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    brightness(ui, &mut e.lighting);
+                    if e.lighting.mode.caps().speed {
+                        speed(ui, &mut e.lighting);
+                    }
+                    let plain = !e.lighting.rainbow || e.lighting.mode == Mode::Static;
+                    pick = self.saved_colours(ui, e.lighting.color, plain).or(pick);
+                });
+                cols[1].with_layout(plain_layout, |ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    let mut paint = e.colours.is_some();
+                    if check(ui, &p, &mut paint, "Also use my individual key colours") {
+                        e.colours = paint.then(|| if painted.is_empty() { e.old_colours.clone().unwrap_or_default() } else { painted.clone() });
+                    }
+                    let n = e.colours.as_ref().map(|c| c.values().filter(|c| **c != Rgb(0, 0, 0)).count());
+                    muted(
+                        ui,
+                        &p,
+                        match n {
+                            Some(0) => "No keys painted yet. Paint some on the Key colours page, then edit this profile.".to_string(),
+                            Some(n) => format!("{n} keys coloured. Needs the USB cable; on the dongle the light effect above is used."),
+                            None => "Uses what you painted on the Key colours page.".to_string(),
+                        },
+                    );
+                    let mut keys = e.keys.is_some();
+                    if check(ui, &p, &mut keys, "Also save my key changes and macros") {
+                        e.keys = keys.then(|| e.old_keys.clone().unwrap_or_else(|| self.core.cfg().keys.clone()));
+                    }
+                    if e.old_keys.is_some() && e.keys.is_some() && button(ui, &p, "Use my current key changes instead").clicked() {
+                        e.keys = Some(self.core.cfg().keys.clone());
+                        e.old_keys = None;
+                    }
+                });
             });
             if let Some(c) = pick {
                 e.lighting.color = c;
                 e.lighting.rainbow = false;
-            }
-            ui.add_space(6.0);
-            let mut paint = e.colours.is_some();
-            if check(ui, &p, &mut paint, "Also use my individual key colours") {
-                e.colours = paint.then(|| if painted.is_empty() { e.old_colours.clone().unwrap_or_default() } else { painted.clone() });
-            }
-            let n = e.colours.as_ref().map(|c| c.values().filter(|c| **c != Rgb(0, 0, 0)).count());
-            muted(
-                ui,
-                &p,
-                match n {
-                    Some(0) => "No keys painted yet. Paint some on the Key colours page, then edit this profile.".to_string(),
-                    Some(n) => format!("{n} keys coloured. Needs the USB cable; on the dongle the light effect above is used."),
-                    None => "Uses what you painted on the Key colours page.".to_string(),
-                },
-            );
-            let mut keys = e.keys.is_some();
-            if check(ui, &p, &mut keys, "Also save my key changes and macros") {
-                e.keys = keys.then(|| e.old_keys.clone().unwrap_or_else(|| self.core.cfg().keys.clone()));
-            }
-            if e.old_keys.is_some() && e.keys.is_some() && button(ui, &p, "Use my current key changes instead").clicked() {
-                e.keys = Some(self.core.cfg().keys.clone());
-                e.old_keys = None;
             }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -206,13 +211,13 @@ impl App {
 
     fn picture_choice(&mut self, ui: &mut Ui, pic: Option<&Picture>, name: &str, on: bool) -> bool {
         let p = self.p;
-        let (r, resp) = ui.allocate_exact_size(Vec2::new(106.0, 124.0), Sense::click());
+        let (r, resp) = ui.allocate_exact_size(Vec2::new(100.0, 108.0), Sense::click());
         resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, name));
         let edge = if on || resp.hovered() { p.accent_text } else { p.line };
         ui.painter().rect(r, Rounding::same(10.0), if on { p.accent_bg } else { p.card }, Stroke::new(1.0_f32, edge));
         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink(9.0)).layout(egui::Layout::top_down(egui::Align::Center)));
         inner.spacing_mut().item_spacing.y = 5.0;
-        self.thumb(&mut inner, pic, 84.0);
+        self.thumb(&mut inner, pic, 68.0);
         let c = if on { p.accent_text } else { p.text };
         inner.add(egui::Label::new(RichText::new(name).font(regular(12.5)).color(c)).truncate().selectable(false));
         resp.on_hover_text(name).clicked()

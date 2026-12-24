@@ -58,6 +58,9 @@ pub struct App {
     /// Colour being painted with on the Key colours page.
     pub brush: Option<ak820::Rgb>,
     pub t: f32,
+    view: Rect,
+    /// Height for the keyboard drawing on each page.
+    room: std::collections::HashMap<u8, f32>,
     pub keys: KeysPage,
     pub macros: MacrosPage,
     pub screen: ScreenPage,
@@ -151,6 +154,8 @@ impl App {
             removing: false,
             brush: None,
             t: 0.0,
+            view: Rect::NOTHING,
+            room: Default::default(),
             keys: KeysPage::default(),
             macros: MacrosPage::default(),
             screen: ScreenPage::default(),
@@ -187,6 +192,12 @@ impl App {
             app.check_updates(&ctx);
         }
         app
+    }
+
+    /// Height left in the window below this point, keeping `below` free, for lists that scroll
+    /// inside their card so the page itself doesn't.
+    pub fn list_height(&self, ui: &Ui, below: f32) -> f32 {
+        (self.view.bottom() - 34.0 - ui.cursor().top() - below).max(110.0)
     }
 
     pub fn check_updates(&mut self, ctx: &egui::Context) {
@@ -482,6 +493,7 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        fit_window(ctx);
         self.events();
         self.incoming_pictures(ctx);
         self.take_shots(ctx);
@@ -520,8 +532,15 @@ impl eframe::App for App {
         self.menu_bar(ctx, &live);
         let p = self.p;
         egui::CentralPanel::default().frame(egui::Frame::none().fill(p.bg)).show(ctx, |ui| {
-            egui::ScrollArea::vertical().id_salt(self.page as u8).auto_shrink(false).show(ui, |ui| {
-                egui::Frame::none().inner_margin(egui::Margin { left: 26.0, right: 26.0, top: 20.0, bottom: 20.0 }).show(ui, |ui| {
+            use crate::pages::keyboard::{room_id, used_id};
+            self.view = ui.max_rect();
+            let room = *self.room.get(&(self.page as u8)).unwrap_or(&330.0);
+            ui.data_mut(|d| {
+                d.insert_temp(room_id(), room);
+                d.remove::<f32>(used_id());
+            });
+            let out = egui::ScrollArea::vertical().id_salt(self.page as u8).auto_shrink(false).show(ui, |ui| {
+                egui::Frame::none().inner_margin(egui::Margin { left: 26.0, right: 26.0, top: 16.0, bottom: 16.0 }).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
                     let (_, name, _, blurb) = PAGES[PAGES.iter().position(|x| x.0 == self.page).unwrap_or(0)];
                     ui.label(RichText::new(name).font(display(26.0)));
@@ -530,14 +549,53 @@ impl eframe::App for App {
                     ui.spacing_mut().item_spacing.y = 14.0;
                     self.banners(ui, &live);
                     self.page_ui(ui, &live);
-                });
+                })
+                .response
+                .rect
+                .height()
             });
+            if self.shots.as_ref().is_some_and(|s| s.asked) {
+                let over = out.inner - self.view.height();
+                eprintln!("{:?}: {}", self.page, if over > 0.5 { format!("needs scrolling by {over:.0}") } else { "fits".into() });
+            }
+            // The keyboard drawing gets whatever height the rest of the page leaves.
+            if let Some(used) = ui.data(|d| d.get_temp::<f32>(used_id())) {
+                let new = (self.view.height() - (out.inner - used) - 1.0).floor();
+                if (new - room).abs() > 1.0 {
+                    self.room.insert(self.page as u8, new);
+                    ctx.request_repaint();
+                }
+            }
         });
         self.send_due_lights(ctx);
     }
 
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         self.p.bg.to_normalized_gamma_f32()
+    }
+}
+
+/// On small or scaled-up screens, keep the window on the screen and make everything a little
+/// smaller, so each page still fits without scrolling.
+fn fit_window(ctx: &egui::Context) {
+    ctx.options_mut(|o| o.zoom_with_keyboard = false);
+    let zoom = ctx.zoom_factor();
+    let size = ctx.screen_rect().size() * zoom;
+    let want = (size.y / 800.0).min(size.x / 1060.0).clamp(0.75, 1.0);
+    let want = (want * 50.0).round() / 50.0;
+    if (want - zoom).abs() > 0.005 {
+        ctx.set_zoom_factor(want);
+    }
+    let first = egui::Id::new("fitted");
+    if let (false, Some(m)) = (ctx.data(|d| d.get_temp(first)).unwrap_or(false), ctx.input(|i| i.viewport().monitor_size)) {
+        ctx.data_mut(|d| d.insert_temp(first, true));
+        // Leave space for the taskbar.
+        let (m, now) = (m * zoom, size);
+        let fit = Vec2::new(now.x.min(m.x - 40.0), now.y.min(m.y - 90.0));
+        if m.y > 400.0 && (fit.x < now.x || fit.y < now.y) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(fit / zoom));
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(((m - fit) / 2.0 / zoom - Vec2::new(0.0, 25.0 / zoom)).to_pos2().max(Pos2::ZERO)));
+        }
     }
 }
 

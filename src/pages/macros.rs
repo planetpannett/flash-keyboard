@@ -49,14 +49,17 @@ impl App {
                     if macros.is_empty() {
                         muted(ui, &p, "None yet. Press New macro to make one.");
                     }
-                    for n in macros.keys() {
-                        let w = ui.available_width();
-                        let b = choice_button(&p, n, sel.as_ref() == Some(n)).min_size(Vec2::new(w, 38.0)).truncate();
-                        if ui.add(b).clicked() {
-                            app.macros.selected = Some(n.clone());
-                            app.macros.recording = false;
+                    let h = app.list_height(ui, 110.0);
+                    egui::ScrollArea::vertical().id_salt("macros").max_height(h).show(ui, |ui| {
+                        for n in macros.keys() {
+                            let w = ui.available_width();
+                            let b = choice_button(&p, n, sel.as_ref() == Some(n)).min_size(Vec2::new(w, 38.0)).truncate();
+                            if ui.add(b).clicked() {
+                                app.macros.selected = Some(n.clone());
+                                app.macros.recording = false;
+                            }
                         }
-                    }
+                    });
                     if button(ui, &p, "New macro").clicked() {
                         let n = (1..).map(|i| format!("Macro {i}")).find(|n| !macros.contains_key(n)).unwrap();
                         app.core.edit(|c| c.keys.macros.insert(n.clone(), MacroDef { steps: vec![], mode: MacroMode::Once, count: 2 }));
@@ -85,9 +88,12 @@ impl App {
                             delete = true;
                         }
                     });
-                    for (i, s) in m.steps.iter().enumerate() {
-                        step_row(ui, &p, i, s, &mut edits);
-                    }
+                    let h = app.list_height(ui, 210.0);
+                    egui::ScrollArea::vertical().id_salt("steps").max_height(h).stick_to_bottom(app.macros.recording).show(ui, |ui| {
+                        for (i, s) in m.steps.iter().enumerate() {
+                            step_row(ui, &p, i, s, &mut edits);
+                        }
+                    });
                     if m.steps.is_empty() {
                         muted(ui, &p, "Press Record keys, or add steps below.");
                     }

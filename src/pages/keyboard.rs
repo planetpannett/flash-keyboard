@@ -7,6 +7,15 @@ use crate::layout::LAYOUT;
 use crate::theme::{regular, Palette};
 use crate::widgets::{col, mix};
 
+/// How tall the drawing may be, so the whole page fits the window.
+pub fn room_id() -> eframe::egui::Id {
+    eframe::egui::Id::new("keyboard room")
+}
+/// How tall it was drawn, if this page has one.
+pub fn used_id() -> eframe::egui::Id {
+    eframe::egui::Id::new("keyboard used")
+}
+
 pub struct Look {
     /// Light under the key and how strong it is (0..1).
     pub light: Option<(Color32, f32)>,
@@ -19,11 +28,12 @@ pub struct Look {
 pub fn draw(ui: &mut Ui, p: &Palette, look: impl Fn(&str, f32, f32, f32) -> Look, drag: bool) -> Option<&'static str> {
     let mut hit = None;
     crate::widgets::card(ui, p, |ui| {
-        let w = ui.available_width().min(1120.0).min((ui.ctx().screen_rect().height() * 0.89).max(760.0));
+        let w = ui.available_width().min(1120.0).min(ui.data(|d| d.get_temp::<f32>(room_id())).unwrap_or(330.0).max(120.0) * 16.0 / 6.2);
         let u = w / 16.0;
         let (all, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), u * 6.2), Sense::hover());
+        ui.data_mut(|d| d.insert_temp(used_id(), all.height()));
         let o = Pos2::new(all.center().x - w / 2.0, all.top());
-        let size = (u * 0.25).clamp(9.5, 15.0);
+        let size = (u * 0.25).clamp(7.0, 15.0);
         for &(key, label, x, y, kw) in LAYOUT {
             let r = Rect::from_min_size(o + Vec2::new(x, y) * u, Vec2::new(kw * u - 4.0, u * 0.94 - 2.0));
             let k = look(key, x, y, kw);

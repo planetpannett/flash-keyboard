@@ -45,58 +45,62 @@ impl App {
             if list.is_empty() {
                 muted(ui, &p, "No profiles saved yet. Make one below.");
             }
-            for (i, x) in list.iter().enumerate() {
-                ui.push_id(i, |ui| {
-                    ui.horizontal(|ui| {
-                        self.thumb(ui, x.picture.as_ref(), 72.0);
-                        ui.add_space(8.0);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let used = active.as_ref() == Some(&x.name);
-                            let b = if used { button(ui, &p, "In use") } else { primary(ui, &p, "Use") };
-                            if b.on_hover_text(if used { "Send this profile again" } else { "Switch to this profile" }).clicked() && !live.busy {
-                                if live.conn.ready() {
-                                    self.lights_due = None;
-                                    self.core.use_profile(&x.name);
+            ui.spacing_mut().item_spacing.y = 8.0;
+            let h = self.list_height(ui, 50.0);
+            egui::ScrollArea::vertical().id_salt("profiles").max_height(h).show(ui, |ui| {
+                for (i, x) in list.iter().enumerate() {
+                    ui.push_id(i, |ui| {
+                        ui.horizontal(|ui| {
+                            self.thumb(ui, x.picture.as_ref(), 72.0);
+                            ui.add_space(8.0);
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let used = active.as_ref() == Some(&x.name);
+                                let b = if used { button(ui, &p, "In use") } else { primary(ui, &p, "Use") };
+                                if b.on_hover_text(if used { "Send this profile again" } else { "Switch to this profile" }).clicked() && !live.busy {
+                                    if live.conn.ready() {
+                                        self.lights_due = None;
+                                        self.core.use_profile(&x.name);
+                                    } else {
+                                        self.core.say(live.conn.text(), true);
+                                    }
+                                }
+                                if self.confirm_delete.as_ref() == Some(&x.name) {
+                                    if button(ui, &p, "Keep").clicked() {
+                                        self.confirm_delete = None;
+                                    }
+                                    if button(ui, &p, "Yes, delete").clicked() {
+                                        self.core.edit(|c| {
+                                            c.profiles.remove(i);
+                                            if c.active.as_ref() == Some(&x.name) {
+                                                c.active = None;
+                                            }
+                                        });
+                                        self.confirm_delete = None;
+                                        self.core.say(format!("{} deleted.", x.name), false);
+                                    }
                                 } else {
-                                    self.core.say(live.conn.text(), true);
+                                    if button(ui, &p, "Delete").clicked() {
+                                        self.confirm_delete = Some(x.name.clone());
+                                    }
+                                    if button(ui, &p, "Edit").clicked() {
+                                        self.editor = Some(Editor::edit(&self.core.cfg(), i));
+                                    }
                                 }
-                            }
-                            if self.confirm_delete.as_ref() == Some(&x.name) {
-                                if button(ui, &p, "Keep").clicked() {
-                                    self.confirm_delete = None;
-                                }
-                                if button(ui, &p, "Yes, delete").clicked() {
-                                    self.core.edit(|c| {
-                                        c.profiles.remove(i);
-                                        if c.active.as_ref() == Some(&x.name) {
-                                            c.active = None;
-                                        }
+                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                        ui.add(egui::Label::new(RichText::new(&x.name).font(bold(16.0))).truncate());
+                                        ui.add(egui::Label::new(RichText::new(look(x)).color(p.muted)).truncate());
+                                        let t = x.picture.as_ref().map(|q| q.name.as_str()).unwrap_or("Keeps the picture on the keyboard");
+                                        ui.add(egui::Label::new(RichText::new(t).color(p.muted)).truncate());
                                     });
-                                    self.confirm_delete = None;
-                                    self.core.say(format!("{} deleted.", x.name), false);
-                                }
-                            } else {
-                                if button(ui, &p, "Delete").clicked() {
-                                    self.confirm_delete = Some(x.name.clone());
-                                }
-                                if button(ui, &p, "Edit").clicked() {
-                                    self.editor = Some(Editor::edit(&self.core.cfg(), i));
-                                }
-                            }
-                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 2.0;
-                                    ui.add(egui::Label::new(RichText::new(&x.name).font(bold(16.0))).truncate());
-                                    ui.add(egui::Label::new(RichText::new(look(x)).color(p.muted)).truncate());
-                                    let t = x.picture.as_ref().map(|q| q.name.as_str()).unwrap_or("Keeps the picture on the keyboard");
-                                    ui.add(egui::Label::new(RichText::new(t).color(p.muted)).truncate());
                                 });
                             });
                         });
                     });
-                });
-                ui.separator();
-            }
+                    ui.separator();
+                }
+            });
             ui.horizontal(|ui| {
                 if primary(ui, &p, "New profile").clicked() {
                     self.editor = Some(Editor::new(&self.core.cfg()));

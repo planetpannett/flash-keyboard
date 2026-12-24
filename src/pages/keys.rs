@@ -1,6 +1,6 @@
 //! Changing what a key does.
 
-use eframe::egui::{RichText, Ui};
+use eframe::egui::{self, RichText, Ui};
 
 use super::keyboard::{self, Look};
 use crate::app::{two, App};
@@ -231,16 +231,19 @@ impl App {
                     if keys.keymap.normal.is_empty() && keys.keymap.fn_layer.is_empty() {
                         muted(ui, &p, "None yet. Click a key above to change it.");
                     }
-                    for (layer, map) in [(false, &keys.keymap.normal), (true, &keys.keymap.fn_layer)] {
-                        for (k, t) in map {
-                            row(ui, &format!("{}{}:  {}", if layer { "Fn + " } else { "" }, key_label(k), describe(t)), |ui| {
-                                if button(ui, &p, "Reset").clicked() {
-                                    reset = Some((layer, k.clone()));
-                                }
-                            });
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    egui::ScrollArea::vertical().id_salt("changed").max_height(176.0).show(ui, |ui| {
+                        for (layer, map) in [(false, &keys.keymap.normal), (true, &keys.keymap.fn_layer)] {
+                            for (k, t) in map {
+                                row(ui, &format!("{}{}:  {}", if layer { "Fn + " } else { "" }, key_label(k), describe(t)), |ui| {
+                                    if button(ui, &p, "Reset").clicked() {
+                                        reset = Some((layer, k.clone()));
+                                    }
+                                });
+                            }
                         }
-                    }
-                    muted(ui, &p, "Sending replaces every key change already on the keyboard, including ones made in other software.");
+                    });
+                    muted(ui, &p, "Sending replaces every key change on the keyboard, including ones made in other software.");
                 });
             },
         );

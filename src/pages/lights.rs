@@ -70,7 +70,8 @@ impl App {
             self,
             |_, ui| {
                 card(ui, &p, |ui| {
-                    ui.set_min_height(262.0);
+                    ui.set_min_height(278.0);
+                    ui.spacing_mut().item_spacing.y = 8.0;
                     heading(ui, "Effect");
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = eframe::egui::vec2(6.0, 6.0);
@@ -81,11 +82,37 @@ impl App {
                             }
                         }
                     });
+                    if l.mode.caps().color && l.mode != Mode::Static {
+                        check_row(ui, &p, "Rainbow", &mut l.rainbow);
+                    } else if !l.mode.caps().color && l.mode != Mode::Off {
+                        muted(ui, &p, "This effect always uses every colour.");
+                    }
+                    if let Some(axis) = l.mode.direction_axis() {
+                        row(ui, "Direction", |ui| {
+                            let items: Vec<(Direction, &str)> = axis
+                                .directions()
+                                .into_iter()
+                                .map(|d| {
+                                    let n = match d {
+                                        Direction::Left => "Left",
+                                        Direction::Right => "Right",
+                                        Direction::Up => "Up",
+                                        Direction::Down => "Down",
+                                    };
+                                    (d, n)
+                                })
+                                .collect();
+                            let mut d = l.direction.on_axis(axis);
+                            if combo(ui, "direction", 150.0, &mut d, &items) {
+                                l.direction = d;
+                            }
+                        });
+                    }
                 });
             },
             |app, ui| {
                 card(ui, &p, |ui| {
-                    ui.set_min_height(262.0);
+                    ui.set_min_height(278.0);
                     ui.spacing_mut().item_spacing.y = 8.0;
                     let caps = l2.mode.caps();
                     let plain = !l2.rainbow || l2.mode == Mode::Static;
@@ -105,11 +132,6 @@ impl App {
                         l2.color = c;
                         l2.rainbow = false;
                     }
-                    if caps.color && l2.mode != Mode::Static {
-                        check_row(ui, &p, "Rainbow", &mut l2.rainbow);
-                    } else if !caps.color && l2.mode != Mode::Off {
-                        muted(ui, &p, "This effect always uses every colour.");
-                    }
                     brightness(ui, &mut l2);
                     if caps.color {
                         if !plain {
@@ -121,31 +143,14 @@ impl App {
                     if caps.speed {
                         speed(ui, &mut l2);
                     }
-                    if let Some(axis) = l2.mode.direction_axis() {
-                        row(ui, "Direction", |ui| {
-                            let items: Vec<(Direction, &str)> = axis
-                                .directions()
-                                .into_iter()
-                                .map(|d| {
-                                    let n = match d {
-                                        Direction::Left => "Left",
-                                        Direction::Right => "Right",
-                                        Direction::Up => "Up",
-                                        Direction::Down => "Down",
-                                    };
-                                    (d, n)
-                                })
-                                .collect();
-                            let mut d = l2.direction.on_axis(axis);
-                            if combo(ui, "direction", 150.0, &mut d, &items) {
-                                l2.direction = d;
-                            }
-                        });
-                    }
                 });
             },
         );
         l2.mode = l.mode;
+        l2.direction = l.direction;
+        if l.rainbow != before.rainbow {
+            l2.rainbow = l.rainbow;
+        }
         fix_direction(&mut l2);
         if l2 != before {
             self.core.edit(|c| c.lighting = l2);
@@ -176,6 +181,7 @@ impl App {
         }
         let mut pick = None;
         card(ui, &p, |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
             ui.horizontal_wrapped(|ui| {
                 ui.set_min_height(36.0);
                 heading(ui, "Paint with");
@@ -197,19 +203,20 @@ impl App {
                 }
             });
             pick = self.saved_colours(ui, brush, true).or(pick);
-            ui.scope(|ui| {
-                ui.set_max_width(460.0);
-                let mut l = self.core.cfg().lighting;
+            let mut l = self.core.cfg().lighting;
+            let mut changed = false;
+            ui.columns(2, |c| {
                 let mut b = l.brightness.max(1) as f32;
-                if slider(ui, "Brightness", &mut b, 1.0..=10.0, 1.0, &l.brightness.max(1).to_string()).changed() {
+                if slider(&mut c[0], "Brightness", &mut b, 1.0..=10.0, 1.0, &l.brightness.max(1).to_string()).changed() {
                     l.brightness = b.round() as u8;
                     self.core.edit(|c| c.lighting.brightness = l.brightness);
-                    self.core.say("Not sent yet. Press Send to keyboard when you're ready.", false);
+                    changed = true;
                 }
-                if self.colour_strength(ui) {
-                    self.core.say("Not sent yet. Press Send to keyboard when you're ready.", false);
-                }
+                changed |= self.colour_strength(&mut c[1]);
             });
+            if changed {
+                self.core.say("Not sent yet. Press Send to keyboard when you're ready.", false);
+            }
             muted(ui, &p, "Keys without a colour stay dark. Choosing an effect on the Lighting page replaces these colours on the keyboard.");
         });
         if pick.is_some() {
