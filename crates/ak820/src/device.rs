@@ -641,6 +641,13 @@ impl Keyboard {
         }
         Ok(None)
     }
+
+    /// Version number (USB bcdDevice) of the keyboard on the cable, or of the receiver.
+    pub fn version(&self) -> Option<String> {
+        let d = self.api.device_list().find(|d| d.vendor_id() == self.vid && d.product_id() == self.pid)?;
+        let v = d.release_number();
+        Some(format!("{:x}.{:02x}", v >> 8, v & 0xFF))
+    }
 }
 
 impl Drop for Keyboard {

@@ -6,6 +6,8 @@ use eframe::egui::{self, RichText};
 use crate::theme::{self, bold};
 use crate::widgets::*;
 
+const SENT: &str = "sent. What does the keyboard's screen show?";
+
 pub struct ScreenTest {
     text: String,
     rx: Option<std::sync::mpsc::Receiver<String>>,
@@ -18,7 +20,7 @@ impl ScreenTest {
         ScreenTest { text: "Nothing sent yet.".into(), rx: None }
     }
 
-    fn run(&mut self, ctx: &egui::Context, what: String, f: impl FnOnce(&Keyboard) -> Result<(), ak820::Error> + Send + 'static) {
+    fn run(&mut self, ctx: &egui::Context, what: String, f: impl FnOnce(&Keyboard) -> Result<String, ak820::Error> + Send + 'static) {
         let (tx, rx) = std::sync::mpsc::channel();
         self.rx = Some(rx);
         self.text = format!("{what}…");
@@ -26,7 +28,7 @@ impl ScreenTest {
         std::thread::spawn(move || {
             let r = Keyboard::open().and_then(|k| f(&k));
             let _ = tx.send(match r {
-                Ok(()) => format!("{what}: sent. What does the keyboard's screen show?"),
+                Ok(m) => format!("{what}: {m}"),
                 Err(e) => format!("{what}: {}", crate::core::say_error(e)),
             });
             ctx.request_repaint();
@@ -59,7 +61,7 @@ impl eframe::App for ScreenTest {
                 ui.horizontal(|ui| {
                     for n in 0..6u8 {
                         if button(ui, &p, &format!("Page {n}")).clicked() {
-                            self.run(ctx, format!("Page {n}"), move |k| k.set_clock_page(&actions::now(), n));
+                            self.run(ctx, format!("Page {n}"), move |k| k.set_clock_page(&actions::now(), n).map(|_| SENT.into()));
                         }
                     }
                 });
@@ -73,11 +75,30 @@ impl eframe::App for ScreenTest {
                         if button(ui, &p, name).clicked() {
                             self.run(ctx, name.into(), move |k| {
                                 let blocks = screen::blocks(&[screen::Frame { rgb565: screen::rgb565(&numbered(n)), duration_ms: 100 }]);
-                                k.upload_screen_slot(n, &blocks, |_, _| {})
+                                k.upload_screen_slot(n, &blocks, |_, _| {}).map(|_| SENT.into())
                             });
                         }
                     }
                 });
+                ui.add_space(16.0);
+                ui.label(RichText::new("3. On 2.4G, with the battery around half").font(bold(15.0)));
+                ui.horizontal(|ui| {
+                    if button(ui, &p, "Read battery").clicked() {
+                        self.run(ctx, "Battery".into(), |k| {
+                            Ok(match k.battery()? {
+                                Some(v) => format!("{v}%. Does that look right?"),
+                                None => "the keyboard didn't give a number.".into(),
+                            })
+                        });
+                    }
+                    if button(ui, &p, "Read version").clicked() {
+                        self.run(ctx, "Version".into(), |k| {
+                            let what = if k.connection() == ak820::Connection::Wired { "keyboard" } else { "dongle" };
+                            Ok(format!("{what} {}", k.version().unwrap_or_else(|| "unknown".into())))
+                        });
+                    }
+                });
+                muted(ui, &p, "For the keyboard's own version, plug in the cable first. On 2.4G you get the dongle's.");
             });
             ui.add_space(16.0);
             ui.label(RichText::new(&self.text).color(p.accent_text));

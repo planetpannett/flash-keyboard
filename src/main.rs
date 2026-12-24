@@ -52,7 +52,7 @@ fn main() {
     let icon = egui::IconData { rgba: include_bytes!("../assets/icon_64.rgba").to_vec(), width: 64, height: 64 };
     if has("screen-test") {
         let options = eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default().with_title("Flash Keyboard screen test").with_inner_size([600.0, 330.0]).with_icon(icon),
+            viewport: egui::ViewportBuilder::default().with_title("Flash Keyboard screen test").with_inner_size([620.0, 460.0]).with_icon(icon),
             ..Default::default()
         };
         let _ = eframe::run_native("Flash Keyboard screen test", options, Box::new(|cc| Ok(Box::new(screentest::ScreenTest::new(cc)))));
