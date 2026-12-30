@@ -26,7 +26,7 @@ your own, shared by every page.
 
 ### Keys
 Make a key do something else, on its own or while holding Fn: another key, a shortcut, media and volume, a mouse click, a macro, or nothing.
-Changed keys are highlighted and show what they do now, with the printed name small in the corner when there's room.
+Changed keys are highlighted. A key swapped for another shows its new name on the drawing; point at any changed key to see what it does.
 
 Switch between **UK** and **US** at the top of the page. This changes the layout Windows types with, so it applies to every
 keyboard on the PC. The `\` key types `\` and `|` on both once you've sent your keys.

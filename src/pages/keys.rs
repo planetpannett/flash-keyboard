@@ -136,39 +136,25 @@ pub fn describe(target: &str) -> String {
     target.trim_start_matches("multi:").split('+').map(target_label).collect::<Vec<_>>().join(" + ")
 }
 
-/// The same, short enough to write on a key. Long shortcuts put the last key on its own line.
-pub fn keycap(target: &str) -> String {
-    if let Some(m) = target.strip_prefix("macro:") {
-        return m.to_string();
-    }
-    let short = match target {
-        "play" => "Play",
-        "next" => "Next",
-        "prev" => "Prev",
-        "vol+" => "Vol +",
-        "vol-" => "Vol -",
-        "mute" => "Mute",
-        "calc" => "Calc",
-        "browser" => "Web",
-        "mycomputer" => "This PC",
-        "mouse:left" => "Left click",
-        "mouse:right" => "Right click",
-        "mouse:middle" => "Mid click",
-        "backspace" => "Bksp",
-        "printscreen" => "PrtSc",
-        "wheel:up" => "Scroll up",
-        "none" => "Off",
-        BACKSLASH => "\\ |",
-        "backslash" if platform::windows_layout_is_uk() => "# ~",
-        _ => "",
-    };
-    if !short.is_empty() {
-        return short.into();
-    }
-    let parts: Vec<String> = target.trim_start_matches("multi:").split('+').map(|k| if k == BACKSLASH || k == "backslash" { keycap(k) } else { key_label(k) }).collect();
-    match parts.split_last() {
-        Some((key, mods)) if mods.len() > 1 => format!("{}\n{key}", mods.join("+")),
-        _ => parts.join("+"),
+/// A key's name, short enough to write on any key.
+pub fn keycap(key: &str) -> String {
+    match key {
+        "backspace" => "Bksp".into(),
+        "capslock" => "Caps".into(),
+        "printscreen" => "PrtSc".into(),
+        "scrolllock" => "ScrLk".into(),
+        "numlock" => "NumLk".into(),
+        "delete" => "Del".into(),
+        "lctrl" | "rctrl" => "Ctrl".into(),
+        "lshift" | "rshift" => "Shift".into(),
+        "lalt" | "ralt" => "Alt".into(),
+        "pgup" => "PgUp".into(),
+        "pgdn" => "PgDn".into(),
+        "up" => "↑".into(),
+        "down" => "↓".into(),
+        "left" => "←".into(),
+        "right" => "→".into(),
+        _ => key_label(key),
     }
 }
 
@@ -211,10 +197,11 @@ impl App {
         let sel = self.keys.selected.clone();
         let locked = |k: &str| ak820::keys::check_remappable(k, fn_layer).is_err();
         let same = keys.keymap.normal.get("backslash").is_some_and(|t| t == BACKSLASH);
+        let changed = |k: &str| map.get(k).filter(|_| !(k == "backslash" && same));
         let hit = keyboard::draw(
             ui,
             &p,
-            |k, _, _, _| Look { light: None, selected: sel.as_deref() == Some(k), changed: map.contains_key(k) && !(k == "backslash" && same), locked: locked(k), printed: k == "backslash" && same, does: map.get(k).filter(|_| !(k == "backslash" && same)).map(|t| (keycap(t), describe(t))) },
+            |k, _, _, _| Look { light: None, selected: sel.as_deref() == Some(k), changed: changed(k).is_some(), locked: locked(k), printed: k == "backslash" && same, swap: changed(k).filter(|t| act_of(Some(t)) == Act::Key).cloned(), does: changed(k).map(|t| describe(t)) },
             false,
             true,
         );
@@ -411,15 +398,13 @@ mod tests {
     }
 
     #[test]
-    fn words_on_keys() {
-        assert_eq!(keycap("ctrl+c"), "Ctrl+C");
-        assert_eq!(keycap("ctrl+shift+esc"), "Ctrl+Shift\nEsc");
-        assert_eq!(keycap("end"), "End");
-        assert_eq!(keycap("macro:Email"), "Email");
-        for (a, n) in ACTS {
-            if let Act::Fixed(f) = a {
-                assert!(!keycap(f).is_empty() && keycap(f).len() <= 12, "{n}");
-            }
+    fn only_plain_swaps_are_written_on_keys() {
+        for (k, _) in sendable() {
+            assert!(act_of(Some(&k.to_string())) == Act::Key, "{k}");
+            assert!(keycap(k).chars().count() <= 6, "{k}");
+        }
+        for t in ["ctrl+c", "macro:Email", "play", "none", "mouse:left"] {
+            assert!(act_of(Some(&t.to_string())) != Act::Key, "{t}");
         }
     }
 

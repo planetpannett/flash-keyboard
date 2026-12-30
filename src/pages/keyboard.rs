@@ -25,8 +25,10 @@ pub struct Look {
     pub locked: bool,
     /// Types what is printed on it, whatever the layout.
     pub printed: bool,
-    /// What the key does now, if it was changed: short, for the key itself, and in full.
-    pub does: Option<(String, String)>,
+    /// The key it was swapped for, which is drawn in its place.
+    pub swap: Option<String>,
+    /// What a changed key does now, shown when pointing at it.
+    pub does: Option<String>,
 }
 
 /// Draw the keyboard; returns the key that was clicked (or painted over while dragging).
@@ -65,30 +67,31 @@ pub fn draw(ui: &mut Ui, p: &Palette, look: impl Fn(&str, f32, f32, f32) -> Look
             if k.selected {
                 ui.painter().rect_stroke(r.expand(1.0), Rounding::same(7.0), Stroke::new(2.0_f32, p.accent_text));
             }
-            if let Some((short, full)) = &k.does {
-                // The new job in the middle, what is printed on the key small in the corner.
-                let printed = match layout::symbols(key, false) {
-                    Some((up, low)) => format!("{up} {low}"),
-                    None => name.to_string(),
-                };
-                let corner = u >= 40.0;
-                if corner {
-                    ui.painter().text(r.min + Vec2::new(5.0, 3.0), Align2::LEFT_TOP, &printed, regular(size * 0.68), p.muted);
-                }
-                let room = Vec2::new(r.width() - 6.0, r.height() - if corner { size * 0.68 + 6.0 } else { 4.0 });
-                let g = fitted(ui, short, size * 0.95, room, text);
-                let mid = Pos2::new(r.center().x, r.bottom() - 2.0 - room.y / 2.0);
-                ui.painter().galley(mid - Vec2::new(0.0, g.size().y / 2.0), g, text);
-                resp.clone().on_hover_text(format!("{printed} now does: {full}"));
-            } else if let Some((up, low)) = layout::symbols(key, uk && !k.printed) {
+            // What is written on the key: the one it was swapped for, or its own.
+            let (cap, cap_uk) = match k.swap.as_deref() {
+                Some(crate::store::BACKSLASH) => ("backslash", false),
+                Some(t) => (t, uk),
+                None => (key, uk && !k.printed),
+            };
+            if let Some((up, low)) = layout::symbols(cap, cap_uk) {
                 // On UK some keys type something other than what is printed on them.
                 let c = if mark && Some((up, low)) != layout::symbols(key, false) && !k.changed { p.accent_text } else { text };
                 for (s, dy) in [(up, -0.19), (low, 0.2)] {
                     ui.painter().text(r.center() + Vec2::new(0.0, u * dy), Align2::CENTER_CENTER, s, regular(size * 0.92), c);
                 }
+            } else if k.swap.is_some() {
+                let g = fitted(ui, &crate::pages::keys::keycap(cap), size, r.size() - Vec2::splat(6.0), text);
+                ui.painter().galley(r.center() - Vec2::new(0.0, g.size().y / 2.0), g, text);
             } else {
                 let f: FontId = regular(if label.len() > 5 { size * 0.88 } else { size });
                 ui.painter().text(r.center(), Align2::CENTER_CENTER, label, f, text);
+            }
+            if let Some(does) = &k.does {
+                let printed = match layout::symbols(key, false) {
+                    Some((up, low)) => format!("{up} {low}"),
+                    None => name.to_string(),
+                };
+                resp.clone().on_hover_text(format!("{printed} now does: {does}"));
             }
             let over = drag && ui.input(|i| i.pointer.primary_down() && i.pointer.interact_pos().is_some_and(|q| r.contains(q)));
             if let (true, Some((up, low))) = (uk && !k.printed && k.does.is_none() && layout::symbols(key, true) != layout::symbols(key, false), layout::symbols(key, false)) {
@@ -118,17 +121,14 @@ pub fn draw(ui: &mut Ui, p: &Palette, look: impl Fn(&str, f32, f32, f32) -> Look
     hit
 }
 
-/// Text made small enough for a key: up to two lines, cut short with … as a last resort.
-fn fitted(ui: &Ui, text: &str, size: f32, room: Vec2, colour: Color32) -> std::sync::Arc<Galley> {
-    let mut size = size;
+/// Text on one line, made small enough for a key.
+fn fitted(ui: &Ui, text: &str, mut size: f32, room: Vec2, colour: Color32) -> std::sync::Arc<Galley> {
     loop {
         let mut job = LayoutJob::simple(text.to_string(), regular(size), colour, room.x);
         job.halign = Align::Center;
-        job.wrap.max_rows = 2;
+        job.wrap.max_rows = 1;
         let g = ui.fonts(|f| f.layout_job(job));
-        // A word split over two lines is harder to read than a smaller one.
-        let split = g.rows.iter().take(g.rows.len().saturating_sub(1)).any(|r| !r.ends_with_newline && !r.glyphs.last().is_some_and(|c| c.chr == ' '));
-        if size <= 7.0 || (!g.elided && !split && g.size().y <= room.y) {
+        if size <= 5.0 || !g.elided {
             return g;
         }
         size -= 0.5;
