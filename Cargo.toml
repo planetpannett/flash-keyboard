@@ -1,6 +1,6 @@
 [package]
 name = "flash-keyboard"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 description = "Flash Keyboard - lights, keys, macros and screen for the Ajazz AK820 Pro"
 authors = ["Anthony Pannett"]

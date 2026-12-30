@@ -947,6 +947,18 @@ mod bench {
 
     #[test]
     #[ignore]
+    fn cost_of_one_preview_frame() {
+        let pic = Picture { file: String::new(), name: String::new(), crop: Default::default(), speed: 1.0, long: Default::default(), start: 0 };
+        let img = image::RgbaImage::from_fn(568, 320, |x, y| image::Rgba([x as u8, y as u8, 90, 255]));
+        let t = Instant::now();
+        for _ in 0..100 {
+            std::hint::black_box(crate::picture::render(&img, &pic));
+        }
+        println!("BENCH one preview frame: {:.2} ms", t.elapsed().as_secs_f64() * 10.0);
+    }
+
+    #[test]
+    #[ignore]
     fn cost_of_looking_for_the_keyboard() {
         let t = Instant::now();
         for _ in 0..20 {

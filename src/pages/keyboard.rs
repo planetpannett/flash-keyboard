@@ -1,7 +1,8 @@
 //! The drawing of the keyboard.
 
 use ak820::lighting::{Direction, Lighting, Mode};
-use eframe::egui::{Align2, Color32, FontId, Pos2, Rect, Rounding, Sense, Stroke, Ui, Vec2, WidgetInfo, WidgetType};
+use eframe::egui::text::LayoutJob;
+use eframe::egui::{Align, Align2, Color32, FontId, Galley, Pos2, Rect, Rounding, Sense, Stroke, Ui, Vec2, WidgetInfo, WidgetType};
 
 use crate::layout::{self, DIAL, LAYOUT, SCREEN, SIZE};
 use crate::theme::{regular, Palette};
@@ -24,6 +25,8 @@ pub struct Look {
     pub locked: bool,
     /// Types what is printed on it, whatever the layout.
     pub printed: bool,
+    /// What the key does now, if it was changed: short, for the key itself, and in full.
+    pub does: Option<(String, String)>,
 }
 
 /// Draw the keyboard; returns the key that was clicked (or painted over while dragging).
@@ -62,7 +65,22 @@ pub fn draw(ui: &mut Ui, p: &Palette, look: impl Fn(&str, f32, f32, f32) -> Look
             if k.selected {
                 ui.painter().rect_stroke(r.expand(1.0), Rounding::same(7.0), Stroke::new(2.0_f32, p.accent_text));
             }
-            if let Some((up, low)) = layout::symbols(key, uk && !k.printed) {
+            if let Some((short, full)) = &k.does {
+                // The new job in the middle, what is printed on the key small in the corner.
+                let printed = match layout::symbols(key, false) {
+                    Some((up, low)) => format!("{up} {low}"),
+                    None => name.to_string(),
+                };
+                let corner = u >= 40.0;
+                if corner {
+                    ui.painter().text(r.min + Vec2::new(5.0, 3.0), Align2::LEFT_TOP, &printed, regular(size * 0.68), p.muted);
+                }
+                let room = Vec2::new(r.width() - 6.0, r.height() - if corner { size * 0.68 + 6.0 } else { 4.0 });
+                let g = fitted(ui, short, size * 0.95, room, text);
+                let mid = Pos2::new(r.center().x, r.bottom() - 2.0 - room.y / 2.0);
+                ui.painter().galley(mid - Vec2::new(0.0, g.size().y / 2.0), g, text);
+                resp.clone().on_hover_text(format!("{printed} now does: {full}"));
+            } else if let Some((up, low)) = layout::symbols(key, uk && !k.printed) {
                 // On UK some keys type something other than what is printed on them.
                 let c = if mark && Some((up, low)) != layout::symbols(key, false) && !k.changed { p.accent_text } else { text };
                 for (s, dy) in [(up, -0.19), (low, 0.2)] {
@@ -73,7 +91,7 @@ pub fn draw(ui: &mut Ui, p: &Palette, look: impl Fn(&str, f32, f32, f32) -> Look
                 ui.painter().text(r.center(), Align2::CENTER_CENTER, label, f, text);
             }
             let over = drag && ui.input(|i| i.pointer.primary_down() && i.pointer.interact_pos().is_some_and(|q| r.contains(q)));
-            if let (true, Some((up, low))) = (uk && !k.printed && layout::symbols(key, true) != layout::symbols(key, false), layout::symbols(key, false)) {
+            if let (true, Some((up, low))) = (uk && !k.printed && k.does.is_none() && layout::symbols(key, true) != layout::symbols(key, false), layout::symbols(key, false)) {
                 resp.clone().on_hover_text(format!("Printed on the key: {up} and {low}"));
             }
             if resp.clicked() || (over && ui.ui_contains_pointer()) {
@@ -98,6 +116,23 @@ pub fn draw(ui: &mut Ui, p: &Palette, look: impl Fn(&str, f32, f32, f32) -> Look
             .on_hover_text("Volume dial. Turn it for volume, press it to mute. This can't be changed.");
     });
     hit
+}
+
+/// Text made small enough for a key: up to two lines, cut short with … as a last resort.
+fn fitted(ui: &Ui, text: &str, size: f32, room: Vec2, colour: Color32) -> std::sync::Arc<Galley> {
+    let mut size = size;
+    loop {
+        let mut job = LayoutJob::simple(text.to_string(), regular(size), colour, room.x);
+        job.halign = Align::Center;
+        job.wrap.max_rows = 2;
+        let g = ui.fonts(|f| f.layout_job(job));
+        // A word split over two lines is harder to read than a smaller one.
+        let split = g.rows.iter().take(g.rows.len().saturating_sub(1)).any(|r| !r.ends_with_newline && !r.glyphs.last().is_some_and(|c| c.chr == ' '));
+        if size <= 7.0 || (!g.elided && !split && g.size().y <= room.y) {
+            return g;
+        }
+        size -= 0.5;
+    }
 }
 
 fn clock() -> String {

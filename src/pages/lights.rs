@@ -52,14 +52,14 @@ impl App {
         let mut l = before;
         let moving = l.speed > 0 && !matches!(l.mode, Mode::Off | Mode::Static) && l.brightness > 0;
         if moving {
-            self.t += ui.input(|i| i.stable_dt).min(0.1) * l.speed as f32 * 0.4;
-            crate::app::animate(ui.ctx(), 40);
+            self.t += crate::app::elapsed(ui.ctx(), &mut self.t_at) as f32 * l.speed as f32 * 0.4;
+            crate::app::animate(ui.ctx(), 33, 100);
         }
         let t = self.t;
         keyboard::draw(
             ui,
             &p,
-            |_, x, y, w| Look { light: keyboard::effect(&before, x, y, w, t), selected: false, changed: false, locked: false, printed: true },
+            |_, x, y, w| Look { light: keyboard::effect(&before, x, y, w, t), selected: false, changed: false, locked: false, printed: true, does: None },
             false,
             false,
         );
@@ -173,6 +173,7 @@ impl App {
                 changed: false,
                 locked: false,
                 printed: true,
+                does: None,
             },
             true,
             false,

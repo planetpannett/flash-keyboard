@@ -23,7 +23,9 @@ pub struct ScreenPage {
     /// The picture being shown, decoded in the background.
     open: Option<(String, Slot)>,
     tex: Option<(TextureHandle, (usize, [u32; 3]))>,
+    /// Milliseconds into the GIF, and when that last moved.
     clock: f64,
+    clock_at: f64,
     thumbs: HashMap<String, Thumb>,
     picked: Slot2,
 }
@@ -277,12 +279,13 @@ impl App {
         let total: u32 = frames.iter().map(|f| f.1).sum();
         let mut i = frames[0].0;
         if total > 0 {
-            self.screen.clock += ui.input(|x| x.stable_dt).min(0.1) as f64 * 1000.0;
+            self.screen.clock += crate::app::elapsed(ui.ctx(), &mut self.screen.clock_at) * 1000.0;
             let mut t = (self.screen.clock % total as f64) as u32;
             for (f, ms) in &frames {
                 i = *f;
                 if t < *ms {
-                    crate::app::animate(ui.ctx(), (*ms - t).max(10) as u64);
+                    // People watch this next to the keyboard, so it keeps its speed behind other windows too.
+                    crate::app::animate(ui.ctx(), (*ms - t).max(1) as u64, 0);
                     break;
                 }
                 t -= ms;

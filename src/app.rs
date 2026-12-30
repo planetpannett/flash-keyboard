@@ -60,6 +60,8 @@ pub struct App {
     /// Colour being painted with on the Key colours page.
     pub brush: Option<ak820::Rgb>,
     pub t: f32,
+    /// When `t` last moved.
+    pub t_at: f64,
     view: Rect,
     /// Height for the keyboard drawing on each page.
     room: std::collections::HashMap<u8, f32>,
@@ -163,6 +165,7 @@ impl App {
             switching: Default::default(),
             brush: None,
             t: 0.0,
+            t_at: 0.0,
             view: Rect::NOTHING,
             room: Default::default(),
             keys: KeysPage::default(),
@@ -605,13 +608,22 @@ impl eframe::App for App {
     }
 }
 
-/// Draw the next frame of a moving picture: a few times a second while another app is in use,
-/// and not at all while minimised.
-pub fn animate(ctx: &egui::Context, ms: u64) {
+/// Draw the next frame of a moving picture in `ms`, or no sooner than `behind` while another app is
+/// in use, and not at all while minimised.
+pub fn animate(ctx: &egui::Context, ms: u64, behind: u64) {
     let (focused, minimised) = ctx.input(|i| (i.focused, i.viewport().minimized == Some(true)));
     if !minimised {
-        ctx.request_repaint_after(Duration::from_millis(if focused { ms } else { ms.max(200) }));
+        ctx.request_repaint_after(Duration::from_millis(if focused { ms } else { ms.max(behind) }));
     }
+}
+
+/// Real seconds since `last`, which is moved up to now. egui's own frame time is only a guess when
+/// frames are spaced out, which made animations slow and uneven. After a gap it carries on from
+/// where it was.
+pub fn elapsed(ctx: &egui::Context, last: &mut f64) -> f64 {
+    let now = ctx.input(|i| i.time);
+    let dt = now - std::mem::replace(last, now);
+    if (0.0..1.0).contains(&dt) { dt } else { 0.0 }
 }
 
 /// On small or scaled-up screens, keep the window on the screen and make everything a little
